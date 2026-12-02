@@ -15,7 +15,33 @@
     }
     .anl-filter-row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
     .anl-row-top    { justify-content: space-between; }
-    .anl-row-scope  { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    .anl-row-scope  { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    /* Export dropdown on the breakdown table */
+    .anl-export-wrap { position: relative; }
+    .anl-export-wrap #exportBtn { display: inline-flex; align-items: center; gap: 4px; }
+    .anl-export-menu {
+        position: absolute; right: 0; top: calc(100% + 4px); z-index: 60; min-width: 170px;
+        background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 10px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.35); padding: 4px; display: none;
+    }
+    .anl-export-menu.open { display: block; }
+    .anl-export-menu a {
+        display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px;
+        color: var(--text-primary); text-decoration: none; font-size: 0.84rem;
+    }
+    .anl-export-menu a:hover { background: var(--sidebar-hover); }
+    .anl-export-menu a .material-icons-round { font-size: 16px; color: var(--accent); }
+    .anl-export-menu a small { margin-left: auto; color: var(--text-secondary); }
+    /* Multi-select (City): checkbox rows, list stays open while picking */
+    .anl-multi-opt { display: flex; align-items: center; gap: 8px; }
+    .anl-check {
+        width: 15px; height: 15px; flex-shrink: 0; border-radius: 4px;
+        border: 1.5px solid var(--text-secondary); display: inline-flex;
+        align-items: center; justify-content: center;
+    }
+    .anl-multi-opt.selected .anl-check { background: var(--accent); border-color: var(--accent); }
+    .anl-multi-opt.selected .anl-check::after { content: '✓'; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
+    .anl-multi-opt.selected { background: transparent; color: var(--text-primary); }
     @media (max-width: 1000px) {
         .anl-row-scope { grid-template-columns: 1fr 1fr; }
     }
@@ -307,6 +333,50 @@
     }
 
     .anl-stale { opacity: 0.55; pointer-events: none; transition: opacity .15s ease; }
+
+    /* ── Loading states (skeleton shimmer + per-card spinner) ───────────── */
+    :root { --anl-skel-a: rgba(148,163,184,0.10); --anl-skel-b: rgba(148,163,184,0.24); }
+    html[data-theme="light"] { --anl-skel-a: rgba(15,23,42,0.06); --anl-skel-b: rgba(15,23,42,0.13); }
+    @keyframes anlShimmer { from { background-position: -600px 0; } to { background-position: 600px 0; } }
+    .anl-skel {
+        display: inline-block; height: 0.9em; width: 100%; border-radius: 6px; vertical-align: middle;
+        background: linear-gradient(90deg, var(--anl-skel-a) 25%, var(--anl-skel-b) 37%, var(--anl-skel-a) 63%);
+        background-size: 1200px 100%; animation: anlShimmer 1.4s linear infinite;
+    }
+    /* KPI numbers turn into shimmer bars while their values load */
+    #kpiSection.anl-loading .stat-value,
+    #kpiSection.anl-loading #kpiAvgDays {
+        display: inline-block; color: transparent !important; border-radius: 6px; min-width: 110px;
+        background: linear-gradient(90deg, var(--anl-skel-a) 25%, var(--anl-skel-b) 37%, var(--anl-skel-a) 63%);
+        background-size: 1200px 100%; animation: anlShimmer 1.4s linear infinite;
+    }
+    #kpiSection.anl-loading #kpiAvgDays { min-width: 32px; }
+    #kpiSection.anl-loading #kpiPending { visibility: hidden; }
+    /* Chart cards + table: shimmer layer over the content, spinner on top.
+       Existing content stays visible underneath during refreshes. */
+    .card.anl-loading, .anl-tbl-wrap.anl-loading { position: relative; pointer-events: none; }
+    .card.anl-loading::after, .anl-tbl-wrap.anl-loading::after {
+        content: ''; position: absolute; inset: 64px 14px 14px; border-radius: 10px; z-index: 2;
+        background: linear-gradient(90deg, var(--anl-skel-a) 25%, var(--anl-skel-b) 37%, var(--anl-skel-a) 63%);
+        background-size: 1200px 100%; animation: anlShimmer 1.4s linear infinite;
+    }
+    .anl-tbl-wrap.anl-loading::after { inset: 0; }
+    .card.anl-loading::before, .anl-tbl-wrap.anl-loading::before {
+        content: ''; position: absolute; left: 50%; top: calc(50% + 24px); z-index: 3;
+        width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%;
+        border: 3px solid var(--card-border); border-top-color: var(--accent);
+        animation: anlspin 0.7s linear infinite;
+    }
+    .anl-tbl-wrap.anl-loading::before { top: 50%; }
+    .anl-tbl-wrap { min-height: 120px; }
+    .anl-skel-row td { padding-top: 14px !important; padding-bottom: 14px !important; }
+    #rowCountPill.anl-loading-pill { color: transparent; min-width: 40px;
+        background: linear-gradient(90deg, var(--anl-skel-a) 25%, var(--anl-skel-b) 37%, var(--anl-skel-a) 63%);
+        background-size: 1200px 100%; animation: anlShimmer 1.4s linear infinite; }
+    @media (prefers-reduced-motion: reduce) {
+        .anl-skel, #kpiSection.anl-loading .stat-value, #kpiSection.anl-loading #kpiAvgDays,
+        .card.anl-loading::after, .anl-tbl-wrap.anl-loading::after, #rowCountPill.anl-loading-pill { animation: none; }
+    }
     .anl-spinner {
         display: none; width: 14px; height: 14px; border: 2px solid var(--card-border);
         border-top-color: var(--accent); border-radius: 50%; animation: anlspin 0.7s linear infinite;
@@ -458,8 +528,27 @@
         </div>
     </div>
 
-    <!-- Row 2: account → contract → product (general → precise) -->
+    <!-- Row 2: city → account → contract → product (general → precise) -->
     <div class="anl-filter-row anl-row-scope">
+
+        <div class="anl-fld">
+            <label>{% trans "City" %}</label>
+            <div class="anl-combo anl-multi" data-multi="city">
+                <input type="text" class="anl-combo-input" id="comboCityInput"
+                       placeholder="{% trans 'All cities' %}" autocomplete="off">
+                <span class="anl-combo-clear" data-multi-clear title="{% trans 'Clear' %}">×</span>
+                <input type="hidden" name="city" id="fldCity" value="{{ f_city }}" data-fire data-debounce>
+                <div class="anl-combo-list" id="comboCityList">
+                    {% for c in all_cities %}
+                    <div class="anl-combo-opt anl-multi-opt" data-value="{{ c }}" data-search="{{ c|lower }}">
+                        <span class="anl-check"></span><span>{{ c }}</span>
+                    </div>
+                    {% empty %}
+                    <div class="anl-combo-opt" style="color:var(--text-secondary); cursor:default;">{% trans "No cities recorded on accounts" %}</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
 
         <div class="anl-fld">
             <label>{% trans "Account" %}</label>
@@ -472,6 +561,7 @@
                     <div class="anl-combo-opt" data-value="" data-search="all accounts">{% trans "All accounts" %}</div>
                     {% for a in all_accounts %}
                     <div class="anl-combo-opt" data-value="{{ a.id }}"
+                         data-city="{{ a.city|default_if_none:''|lower|cut:' ' }}"
                          data-search="{{ a.name|lower }} {{ a.code|lower }} {{ a.city|default_if_none:''|lower }}"
                          data-label="{{ a.name|default:a.code }}">
                         <div style="font-weight:600;">{{ a.name|default:a.code }}</div>
@@ -509,6 +599,7 @@
                     <div class="anl-combo-opt" data-value="" data-search="all contracts">{% trans "All contracts" %}</div>
                     {% for c in all_contracts %}
                     <div class="anl-combo-opt" data-value="{{ c.id }}" data-account="{{ c.account_id }}"
+                         data-city="{{ c.account__city|default_if_none:''|lower|cut:' ' }}"
                          data-status="{{ c.status }}"
                          data-search="{{ c.title|lower }} {{ c.account__code|default_if_none:''|lower }}"
                          data-label="{{ c.title }}">
@@ -582,10 +673,6 @@
         <span class="material-icons-round" style="font-size:14px;">bookmark_add</span>
         {% trans "Save" %}
     </button>
-    <a href="{% url 'control:analytics_export_csv' %}{{ export_qs }}" class="anl-btn-ghost" id="csvExportLink"
-       title="{% trans 'Download accepted sales matching the current filter' %}">
-        <span class="material-icons-round" style="font-size:14px;">download</span> CSV
-    </a>
 </div>
 
 <!-- SAVE PRESET MODAL -->
@@ -618,7 +705,7 @@
 </div>
 
 <!-- KPI CARDS -->
-<div id="kpiSection" style="display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin-bottom:20px;">
+<div id="kpiSection" class="{% if analytics_deferred %} anl-loading{% endif %}" style="display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin-bottom:20px;">
 
     <div class="stat-card" style="display:flex; align-items:center; gap:14px;">
         <div style="width:44px; height:44px; border-radius:12px; background:linear-gradient(135deg,#f59e0b,#ef4444); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
@@ -626,7 +713,7 @@
         </div>
         <div>
             <div class="stat-label">{% trans "Total Points" %}</div>
-            <div class="stat-value" id="kpiTotalPoints">{{ kpi_total_points }}</div>
+            <div class="stat-value" id="kpiTotalPoints">{{ kpi_total_points|default:"—" }}</div>
             <div class="stat-sub">
                 {% trans "within filter scope" %}<span class="anl-pending-sub" id="kpiPending" style="display:none;"></span>
             </div>
@@ -639,8 +726,8 @@
         </div>
         <div>
             <div class="stat-label">{% trans "Daily Average" %}</div>
-            <div class="stat-value" id="kpiDailyAvg">{{ kpi_daily_avg }}</div>
-            <div class="stat-sub"><span id="kpiAvgDays">{{ kpi_avg_days }}</span> {% trans "days in scope" %}</div>
+            <div class="stat-value" id="kpiDailyAvg">{{ kpi_daily_avg|default:"—" }}</div>
+            <div class="stat-sub"><span id="kpiAvgDays">{{ kpi_avg_days|default:"—" }}</span> {% trans "days in scope" %}</div>
         </div>
     </div>
 
@@ -650,7 +737,7 @@
         </div>
         <div>
             <div class="stat-label">{% trans "Total Products" %}</div>
-            <div class="stat-value" id="kpiTotalProducts">{{ kpi_total_products }}</div>
+            <div class="stat-value" id="kpiTotalProducts">{{ kpi_total_products|default:"—" }}</div>
             <div class="stat-sub">{% trans "distinct in scope" %}</div>
         </div>
     </div>
@@ -661,7 +748,7 @@
         </div>
         <div>
             <div class="stat-label">{% trans "Total Accounts" %}</div>
-            <div class="stat-value" id="kpiTotalAccounts">{{ kpi_total_accounts }}</div>
+            <div class="stat-value" id="kpiTotalAccounts">{{ kpi_total_accounts|default:"—" }}</div>
             <div class="stat-sub">{% trans "distinct in scope" %}</div>
         </div>
     </div>
@@ -669,7 +756,7 @@
 </div>
 
 <!-- POINTS AWARDED (now right under the 4 KPI cards) -->
-<div class="card" style="margin-bottom:20px;" id="awardedCard">
+<div class="card{% if analytics_deferred %} anl-loading{% endif %}" style="margin-bottom:20px;" id="awardedCard">
     <div class="card-header" style="flex-wrap:wrap;">
         <div class="card-header-icon"><span class="material-icons-round">show_chart</span></div>
         <div style="flex:1; min-width:0;">
@@ -685,7 +772,7 @@
 </div>
 
 <!-- HEATMAP (right after Points Awarded) -->
-<div class="card" style="margin-bottom:20px;" id="heatmapCard">
+<div class="card{% if analytics_deferred %} anl-loading{% endif %}" style="margin-bottom:20px;" id="heatmapCard">
     <div class="card-header" style="flex-wrap:wrap;">
         <div class="card-header-icon"><span class="material-icons-round">calendar_month</span></div>
         <div style="flex:1; min-width:0;">
@@ -702,14 +789,14 @@
 
 <!-- CHART ROW 1 -->
 <div class="grid-2" style="margin-bottom:20px;" id="chartsRow1">
-    <div class="card">
+    <div class="card{% if analytics_deferred %} anl-loading{% endif %}">
         <div class="card-header" style="flex-wrap:wrap;">
             <div class="card-header-icon"><span class="material-icons-round">bar_chart</span></div>
             <div style="flex:1; min-width:0;">
                 <div class="card-title" id="timelineTitle">{% trans "Monthly Overview" %}</div>
                 <div class="anl-ctx-sub" data-ctx-sub></div>
             </div>
-            <div class="anl-time-nav" data-tn-group="month"></div>
+            <div class="anl-time-nav" data-tn-group="month" data-tn-chart="month"></div>
             <button type="button" id="drillUpBtn" class="anl-btn-ghost anl-icon-btn"
                     style="display:none;" title="{% trans 'Up one level' %}" aria-label="{% trans 'Up one level' %}">
                 <span class="material-icons-round" style="font-size:14px;">arrow_upward</span>
@@ -717,13 +804,17 @@
         </div>
         <div id="monthlyChart" style="height:260px; cursor:pointer;" title="{% trans 'Click a month to zoom into its daily breakdown' %}"></div>
     </div>
-    <div class="card">
+    <div class="card{% if analytics_deferred %} anl-loading{% endif %}">
         <div class="card-header" style="flex-wrap:wrap;">
             <div class="card-header-icon"><span class="material-icons-round">grid_view</span></div>
             <div style="flex:1; min-width:0;">
                 <div class="card-title">{% trans "Top Products" %}</div>
                 <div class="anl-ctx-sub" data-ctx-sub></div>
             </div>
+            <button type="button" id="prodResetBtn" class="anl-btn-ghost anl-icon-btn"
+                    style="display:none;" title="{% trans 'Reset view' %}" aria-label="{% trans 'Reset view' %}">
+                <span class="material-icons-round" style="font-size:14px;">zoom_out_map</span>
+            </button>
             <div class="anl-toggle">
                 <button type="button" data-metric="points" id="metBtnP" class="{% if product_metric == 'points' %}active{% endif %}" title="{% trans 'Points generated by this product' %}">{% trans "Points" %}</button>
                 <button type="button" data-metric="qty"    id="metBtnQ" class="{% if product_metric == 'qty' %}active{% endif %}" title="{% trans 'Units sold' %}">{% trans "Qty" %}</button>
@@ -735,7 +826,7 @@
 
 <!-- CHART ROW 2 -->
 <div class="grid-2" style="margin-bottom:20px;" id="chartsRow2">
-    <div class="card">
+    <div class="card{% if analytics_deferred %} anl-loading{% endif %}">
         <div class="card-header" style="flex-wrap:wrap;">
             <div class="card-header-icon"><span class="material-icons-round">leaderboard</span></div>
             <div style="flex:1; min-width:0;">
@@ -755,19 +846,19 @@
         <div id="accountsChart" style="height:260px; cursor:pointer;"
              title="{% trans 'Click a bar to drill into that account’s contracts' %}"></div>
     </div>
-    <div class="card">
+    <div class="card{% if analytics_deferred %} anl-loading{% endif %}">
         <div class="card-header" style="flex-wrap:wrap;">
             <div class="card-header-icon"><span class="material-icons-round">upload_file</span></div>
             <div style="flex:1; min-width:0;">
                 <div class="card-title">{% trans "Submission Frequency" %}</div>
                 <div class="anl-ctx-sub" data-ctx-sub></div>
             </div>
-            <div class="anl-time-nav" data-tn-group="month"></div>
+            <div class="anl-time-nav" data-tn-group="month" data-tn-chart="sub"></div>
             <button type="button" id="subDrillUpBtn" class="anl-btn-ghost anl-icon-btn"
                     style="display:none;" title="{% trans 'Up one level' %}" aria-label="{% trans 'Up one level' %}">
                 <span class="material-icons-round" style="font-size:14px;">arrow_upward</span>
             </button>
-            <div style="font-size:0.78rem; color:var(--text-secondary);">{% trans "batches/month" %}</div>
+            <div style="font-size:0.78rem; color:var(--text-secondary);" id="subUnitLbl">{% trans "batches/month" %}</div>
         </div>
         <div id="submitChart" style="height:260px; cursor:pointer;" title="{% trans 'Click a month to zoom into its daily breakdown' %}"></div>
     </div>
@@ -781,19 +872,38 @@
     <div class="chart-head" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         <span class="material-icons-round" style="color:var(--accent);">table_chart</span>
         <strong>{% trans "Accepted sales breakdown" %}</strong>
-        <span class="anl-row-pill" id="rowCountPill" title="{% trans 'Total rows (filter-aware)' %}">0</span>
+        <span class="anl-row-pill{% if analytics_deferred %} anl-loading-pill{% endif %}" id="rowCountPill" title="{% trans 'Total rows (filter-aware)' %}">0</span>
 
         <div style="margin-left:auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <!-- Mode toggle -->
             <div class="anl-mode-toggle" role="tablist" aria-label="{% trans 'Breakdown mode' %}">
-                <button type="button" class="anl-mode-btn active" data-bd-mode="none" role="tab" aria-selected="true">
+                <button type="button" class="anl-mode-btn{% if breakdown_group != 'none' %} active{% endif %}" data-bd-mode="account_product" role="tab" aria-selected="{% if breakdown_group != 'none' %}true{% else %}false{% endif %}">
+                    <span class="material-icons-round" style="font-size:14px; vertical-align:-2px;">store</span>
+                    {% trans "By account" %}
+                </button>
+                <button type="button" class="anl-mode-btn{% if breakdown_group == 'none' %} active{% endif %}" data-bd-mode="none" role="tab" aria-selected="{% if breakdown_group == 'none' %}true{% else %}false{% endif %}">
                     <span class="material-icons-round" style="font-size:14px; vertical-align:-2px;">event</span>
                     {% trans "By date" %}
                 </button>
-                <button type="button" class="anl-mode-btn" data-bd-mode="account_product" role="tab" aria-selected="false">
-                    <span class="material-icons-round" style="font-size:14px; vertical-align:-2px;">groups</span>
-                    {% trans "Grouped" %}
+            </div>
+
+            <!-- Export menu (CSV / Excel / JSON) — exports exactly this table:
+                 current filters, mode and search. -->
+            <div class="anl-export-wrap">
+                <button type="button" class="anl-btn-ghost" id="exportBtn" aria-haspopup="true" aria-expanded="false"
+                        title="{% trans 'Download this table' %}">
+                    <span class="material-icons-round" style="font-size:14px;">download</span>
+                    {% trans "Export" %}
+                    <span class="material-icons-round" style="font-size:16px;">arrow_drop_down</span>
                 </button>
+                <div class="anl-export-menu" id="exportMenu" role="menu">
+                    <a role="menuitem" data-export="csv" href="{% url 'control:analytics_export_csv' %}">
+                        <span class="material-icons-round">description</span> CSV <small>.csv</small></a>
+                    <a role="menuitem" data-export="xlsx" href="{% url 'control:analytics_export_xlsx' %}">
+                        <span class="material-icons-round">grid_on</span> Excel <small>.xlsx</small></a>
+                    <a role="menuitem" data-export="json" href="{% url 'control:analytics_export_json' %}">
+                        <span class="material-icons-round">data_object</span> JSON <small>.json</small></a>
+                </div>
             </div>
 
             <!-- In-table search -->
@@ -803,7 +913,7 @@
         </div>
     </div>
 
-    <div class="anl-tbl-wrap" style="overflow-x:auto; margin-top:12px;">
+    <div class="anl-tbl-wrap{% if analytics_deferred %} anl-loading{% endif %}" style="overflow-x:auto; margin-top:12px;">
         <table class="anl-tbl" id="breakdownTbl" style="width:100%;">
             <thead id="breakdownHead"><!-- Rendered by JS to switch columns on mode change --></thead>
             <tbody id="breakdownBody"></tbody>
@@ -896,9 +1006,17 @@
     var LBL_ACCOUNT     = '{{ l15|escapejs }}';
     var LBL_QTY         = '{{ l16|escapejs }}';
     var LBL_PU          = '{{ l17|escapejs }}';
+    {% trans "City" as l20 %}{% trans "cities" as l21 %}{% trans "batches/month" as l22 %}{% trans "batches/day" as l23 %}
+    var LBL_CITY        = '{{ l20|escapejs }}';
+    var LBL_CITIES      = '{{ l21|escapejs }}';
+    var LBL_BATCH_MONTH = '{{ l22|escapejs }}';
+    var LBL_BATCH_DAY   = '{{ l23|escapejs }}';
     {% trans "Previous window" as l18 %}{% trans "Next window" as l19 %}
     var LBL_TN_PREV = '{{ l18|escapejs }}';
     var LBL_TN_NEXT = '{{ l19|escapejs }}';
+    {% trans "Previous month" as l24 %}{% trans "Next month" as l25 %}
+    var LBL_TN_PREV_MONTH = '{{ l24|escapejs }}';
+    var LBL_TN_NEXT_MONTH = '{{ l25|escapejs }}';
     {% trans "This exact preset is already saved under this name — nothing to change." as sp_noop %}
     {% trans "A preset named" as sp_name_prefix %}
     {% trans "already exists. Clicking Replace will overwrite it." as sp_name_suffix %}
@@ -928,6 +1046,8 @@
     var LBL_PRESET_NAME = '{{ l11|escapejs }}';
 
     var DATA_URL          = '{% url "control:analytics_data" %}';
+    var BREAKDOWN_URL     = '{% url "control:analytics_breakdown" %}';
+    var ANALYTICS_DEFERRED = {% if analytics_deferred %}true{% else %}false{% endif %};
     var EXPORT_CSV_URL    = '{% url "control:analytics_export_csv" %}';
     var EXPORT_XLSX_URL   = '{% url "control:analytics_export_xlsx" %}';
     var PRODUCT_URL_TMPL  = '/control/analytics/product/PK/';
@@ -968,12 +1088,12 @@
         heat_has_next:       {% if heat_has_next %}true{% else %}false{% endif %},
         month_window_from:   '{{ month_window_from }}',
         month_window_to:     '{{ month_window_to }}',
-        kpi_total_points:    {{ kpi_total_points }},
-        kpi_daily_avg:       {{ kpi_daily_avg }},
-        kpi_avg_days:        {{ kpi_avg_days }},
-        kpi_total_products:  {{ kpi_total_products }},
-        kpi_total_accounts:  {{ kpi_total_accounts }},
-        kpi_pending_points:  {{ kpi_pending_points }},
+        kpi_total_points:    {{ kpi_total_points|default:0 }},
+        kpi_daily_avg:       {{ kpi_daily_avg|default:0 }},
+        kpi_avg_days:        {{ kpi_avg_days|default:0 }},
+        kpi_total_products:  {{ kpi_total_products|default:0 }},
+        kpi_total_accounts:  {{ kpi_total_accounts|default:0 }},
+        kpi_pending_points:  {{ kpi_pending_points|default:0 }},
         kpi_prev:            parseJSON('initKpiPrev', {}),
         f_sort:              '{{ f_sort }}',
         product_metric:      '{{ product_metric }}'
@@ -1078,7 +1198,8 @@
                 levels: [{ color: palette, colorMappingBy: 'index' }]
             }]
         } : Object.assign({ series: [] }, emptyOpt(LBL_NO_POINTS));
-        prodChart.setOption(opt, true);
+        prodChart.setOption(opt, true);   // notMerge → also undoes any tile zoom
+        document.getElementById('prodResetBtn').style.display = 'none';
     }
 
     function renderAcct() {
@@ -1212,8 +1333,7 @@
     function renderAwarded() {
         var raw  = state.awarded_lbls || [];
         var data = state.awarded_vals || [];
-        // 0 at top, cumulative value grows downward (inverse Y-axis). The
-        // series data stays positive — ECharts flips the visual direction.
+        // Cumulative points: 0 at the bottom, the curve climbs as points accrue.
         var has = data.length > 0 && data[data.length - 1] > 0;
         var opt = has ? {
             tooltip: {
@@ -1233,10 +1353,8 @@
             },
             yAxis: {
                 type: 'value',
-                inverse: true,                // 0 at top, large values at bottom
                 splitLine: { lineStyle: { color: gridLine } },
-                axisLabel: { color: labelColor, fontSize: 11,
-                             formatter: function (v) { return v.toLocaleString(); } }
+                axisLabel: { color: labelColor, fontSize: 11, formatter: fmtCompact }
             },
             // Pinch zoom only (two-finger touch); mouse-wheel zoom disabled
             // so page scrolling doesn't accidentally zoom the chart.
@@ -1336,7 +1454,7 @@
         var pill  = document.getElementById('rowCountPill');
         if (!head || !body) return;
 
-        var mode  = state.breakdown_group || 'none';
+        var mode  = state.breakdown_group || 'account_product';
         var rows  = state.breakdown || [];
         pill.textContent = state.breakdown_total;
 
@@ -1412,16 +1530,33 @@
         document.getElementById('pgNext').disabled = state.breakdown_page >= state.breakdown_pages;
     }
 
+    // 1 234 → "1,2K", 5 478 148 → "5,48M" (locale-aware). Below 1 000 the
+    // number is shown as is. The exact value stays available as a tooltip.
+    function fmtCompact(n) {
+        var v = Number(n) || 0;
+        if (Math.abs(v) < 1000) return v.toLocaleString(UI_LOCALE);
+        try {
+            return new Intl.NumberFormat(UI_LOCALE, {
+                notation: 'compact', maximumFractionDigits: Math.abs(v) < 1e6 ? 1 : 2
+            }).format(v);
+        } catch (e) { return v.toLocaleString(); }
+    }
+    function setKpi(id, value) {
+        var el = document.getElementById(id);
+        el.textContent = fmtCompact(value);
+        el.title = (Number(value) || 0).toLocaleString(UI_LOCALE);
+    }
     function renderKPIs() {
-        document.getElementById('kpiTotalPoints').textContent    = state.kpi_total_points;
-        document.getElementById('kpiDailyAvg').textContent       = state.kpi_daily_avg;
-        document.getElementById('kpiAvgDays').textContent        = state.kpi_avg_days;
-        document.getElementById('kpiTotalProducts').textContent  = state.kpi_total_products;
-        document.getElementById('kpiTotalAccounts').textContent  = state.kpi_total_accounts;
+        setKpi('kpiTotalPoints',   state.kpi_total_points);
+        setKpi('kpiDailyAvg',      state.kpi_daily_avg);
+        setKpi('kpiAvgDays',       state.kpi_avg_days);
+        setKpi('kpiTotalProducts', state.kpi_total_products);
+        setKpi('kpiTotalAccounts', state.kpi_total_accounts);
         var pend = document.getElementById('kpiPending');
         if (state.kpi_pending_points > 0) {
             pend.style.display = 'inline-block';
-            pend.textContent = '+' + state.kpi_pending_points + ' ' + LBL_PENDING;
+            pend.textContent = '+' + fmtCompact(state.kpi_pending_points) + ' ' + LBL_PENDING;
+            pend.title = Number(state.kpi_pending_points).toLocaleString(UI_LOCALE);
         } else {
             pend.style.display = 'none';
         }
@@ -1444,6 +1579,7 @@
         }
         if (fd.get('date_from'))  chip('date_from', labels.date_from, fmtDateLong(fd.get('date_from')));
         if (fd.get('date_to'))    chip('date_to',   labels.date_to,   fmtDateLong(fd.get('date_to')));
+        if (fd.get('city'))       chip('city',      LBL_CITY,         fd.get('city').split(',').join(', '));
         if (fd.get('account'))    chip('account',   labels.account,   acctLookup[fd.get('account')] || fd.get('account'));
         if (fd.get('contract'))   chip('contract',  labels.contract,  contractLookup[fd.get('contract')] || fd.get('contract'));
         // Toggle chip only when the non-default "All" is selected (so staff
@@ -1473,6 +1609,10 @@
                     if (btn) btn.click();
                     return;
                 }
+                if (key === 'city') {
+                    if (_cityApi) _cityApi.clear();   // also re-narrows the other combos + refetches
+                    return;
+                }
                 var input = _form.querySelector('[name="' + key + '"]');
                 if (input) {
                     input.value = '';
@@ -1496,6 +1636,8 @@
             monthIsDaily ? '{% trans "Daily Overview" %}' : '{% trans "Monthly Overview" %}';
         document.getElementById('drillUpBtn').style.display = monthDrilled ? 'inline-flex' : 'none';
         document.getElementById('subDrillUpBtn').style.display = _subDrill ? 'inline-flex' : 'none';
+        var subDaily = (_subDrill ? _subDrill.gran : state.chart_granularity) === 'day';
+        document.getElementById('subUnitLbl').textContent = subDaily ? LBL_BATCH_DAY : LBL_BATCH_MONTH;
 
         // Points-per-X drill chrome (3 levels)
         var acctT = document.getElementById('acctChartTitle');
@@ -1552,6 +1694,7 @@
         var _form = document.getElementById('anlForm');
         if (!_form) return;
         var fd = new FormData(_form);
+        var city = fd.get('city');
         var acc = fd.get('account');
         var con = fd.get('contract');
         var prod = (fd.get('product') || '').trim();
@@ -1574,6 +1717,7 @@
             function row(lbl, val) {
                 rows.push('<div class="row"><span class="lbl">' + esc(lbl) + ':</span> <span class="val">' + val + '</span></div>');
             }
+            if (city) row(LBL_CITY, esc(city.split(',').join(', ')));
             if (acc)  row('{% trans "Account" %}',  esc(acctLookup[acc] || acc));
             if (con)  row('{% trans "Contract" %}', esc(contractLookup[con] || con));
             if (prod) row('{% trans "Product" %}',  esc(prod));
@@ -1634,6 +1778,14 @@
         var hasDates = !!(state.f_date_from || state.f_date_to);
         document.querySelectorAll('.anl-time-nav').forEach(function (el) {
             var group = el.dataset.tnGroup; // 'month' or 'heat'
+            // A chart drilled into one month gets its own month-by-month
+            // arrows (chart-local); the others keep the shared year window.
+            var which = el.dataset.tnChart;
+            var drill = which === 'month' ? _monthDrill : (which === 'sub' ? _subDrill : null);
+            if (drill && drill.year !== undefined) {
+                _renderMonthNav(el, drill, which);
+                return;
+            }
             if (hasDates) {
                 el.classList.remove('visible');
                 el.innerHTML = '';
@@ -1673,6 +1825,27 @@
             });
         });
     }
+    function _renderMonthNav(el, drill, which) {
+        var label = new Date(drill.year, drill.month, 1)
+            .toLocaleDateString(UI_LOCALE, { month: 'long', year: 'numeric' });
+        var now = new Date();
+        var hasNext = drill.year < now.getFullYear()
+            || (drill.year === now.getFullYear() && drill.month < now.getMonth());
+        el.innerHTML =
+            '<button type="button" class="anl-tn-arrow" data-tn-step="-1" title="' + LBL_TN_PREV_MONTH + '">'
+            + '<span class="material-icons-round" style="font-size:14px;">chevron_left</span></button>'
+            + '<span class="anl-tn-label">' + esc(label) + '</span>'
+            + '<button type="button" class="anl-tn-arrow" data-tn-step="1"' + (hasNext ? '' : ' disabled')
+            + ' title="' + LBL_TN_NEXT_MONTH + '">'
+            + '<span class="material-icons-round" style="font-size:14px;">chevron_right</span></button>';
+        el.classList.add('visible');
+        el.querySelectorAll('[data-tn-step]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                if (btn.disabled) return;
+                _drillFetch(drill.year, drill.month + parseInt(btn.dataset.tnStep, 10), which);
+            });
+        });
+    }
     function _tnLabel(group) {
         try {
             if (group === 'month') {
@@ -1695,7 +1868,7 @@
         } catch (e) { return ''; }
     }
 
-    renderAll();
+    if (!ANALYTICS_DEFERRED) renderAll();
 
     // ── Live-filter machinery ────────────────────────────────────────────
     var form     = document.getElementById('anlForm');
@@ -1720,10 +1893,40 @@
         return params;
     }
 
+    // Loading state: KPI shimmer bars, a shimmer + spinner layer on every
+    // chart card and the table, skeleton rows when the table is still empty.
+    function _loadingTargets() {
+        return [kpiSec, awCard, hmCard, document.querySelector('#breakdownCard .anl-tbl-wrap')]
+            .concat(Array.prototype.slice.call(document.querySelectorAll('#chartsRow1 > .card, #chartsRow2 > .card')));
+    }
+    function setTableLoading(on) {
+        var wrap = document.querySelector('#breakdownCard .anl-tbl-wrap');
+        if (wrap) { wrap.classList.toggle('anl-loading', on); wrap.setAttribute('aria-busy', on ? 'true' : 'false'); }
+        document.getElementById('rowCountPill').classList.toggle('anl-loading-pill', on);
+        var body = document.getElementById('breakdownBody');
+        if (on && body && !body.children.length) {
+            var row = '<tr class="anl-skel-row">'
+                + '<td><span class="anl-skel" style="width:110px;"></span></td>'
+                + '<td><span class="anl-skel" style="width:70%;"></span></td>'
+                + '<td><span class="anl-skel" style="width:80%;"></span></td>'
+                + '<td class="num"><span class="anl-skel" style="width:24px;"></span></td>'
+                + '<td class="num"><span class="anl-skel" style="width:44px;"></span></td>'
+                + '<td class="num"><span class="anl-skel" style="width:36px;"></span></td></tr>';
+            body.innerHTML = new Array(8).join(row);
+            document.getElementById('breakdownEmpty').style.display = 'none';
+        }
+        if (!on && body) {
+            // Request failed before renderBreakdown ran: don't leave placeholders behind.
+            body.querySelectorAll('.anl-skel-row').forEach(function (r) { r.remove(); });
+        }
+    }
     function setStale(on) {
-        [kpiSec, r1, r2, hmCard, awCard].forEach(function (el) {
-            if (el) el.classList.toggle('anl-stale', on);
+        _loadingTargets().forEach(function (el) {
+            if (!el) return;
+            el.classList.toggle('anl-loading', on);
+            el.setAttribute('aria-busy', on ? 'true' : 'false');
         });
+        setTableLoading(on);
         spinner.classList.toggle('on', on);
     }
 
@@ -1732,16 +1935,13 @@
         // Any main-filter change invalidates the account drill (its data was
         // computed for the previous filter and would mislead now).
         _acctDrill = [];
+        _monthDrill = null;
+        _subDrill = null;
         var params = currentParams();
         var qs = params.toString();
         var newUrl = window.location.pathname + (qs ? '?' + qs : '');
         window.history.replaceState(null, '', newUrl);
-
-        var exportParams = new URLSearchParams(params);
-        exportParams.delete('sort'); exportParams.delete('page'); exportParams.delete('tbl_q');
-        var expQs = exportParams.toString();
-        var csvLink = document.getElementById('csvExportLink');
-        if (csvLink) csvLink.href = EXPORT_CSV_URL + (expQs ? '?' + expQs : '');
+        updateExportLinks();
 
         setStale(true);
         var myToken = ++fetchToken;
@@ -1754,6 +1954,55 @@
                 setStale(false);
             })
             .catch(function () { if (myToken === fetchToken) setStale(false); });
+    }
+
+    // Export menu links mirror the table: every filter + mode + search
+    // (pagination and chart-only params are irrelevant to a full export).
+    function updateExportLinks() {
+        var p = currentParams();
+        ['page', 'page_size', 'metric', 'time_offset'].forEach(function (k) { p.delete(k); });
+        p.set('group', document.getElementById('fldGroup').value || 'account_product');
+        var qs = p.toString();
+        document.querySelectorAll('#exportMenu [data-export]').forEach(function (a) {
+            a.href = a.href.split('?')[0] + (qs ? '?' + qs : '');
+        });
+    }
+    (function () {
+        var btn = document.getElementById('exportBtn');
+        var menu = document.getElementById('exportMenu');
+        function close() { menu.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+        btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            updateExportLinks();
+            var open = !menu.classList.contains('open');
+            menu.classList.toggle('open', open);
+            btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+        menu.addEventListener('click', function () { setTimeout(close, 0); });
+        document.addEventListener('click', function (e) { if (!menu.contains(e.target) && e.target !== btn) close(); });
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    })();
+
+    // Table-only refresh (page, page size, search, mode). Charts and KPIs
+    // don't depend on these, so only the breakdown endpoint is called.
+    var bdToken = 0;
+    function fetchBreakdown() {
+        var params = currentParams();
+        var qs = params.toString();
+        window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
+        updateExportLinks();
+        setTableLoading(true);
+        var myToken = ++bdToken;
+        fetch(BREAKDOWN_URL + '?' + qs, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (myToken !== bdToken) return;
+                Object.assign(state, data);
+                document.getElementById('fldPage').value = state.breakdown_page;
+                renderBreakdown();
+                setTableLoading(false);
+            })
+            .catch(function () { if (myToken === bdToken) setTableLoading(false); });
     }
 
     var debounceTimer = null;
@@ -1806,7 +2055,9 @@
         }
 
         input.addEventListener('focus', openList);
-        input.addEventListener('input', function () { openList(); filterList(input.value); });
+        // Typing must only filter: openList() would re-select the text and the
+        // next keystroke would replace it (only the last letter remained).
+        input.addEventListener('input', function () { list.classList.add('open'); filterList(input.value); });
         input.addEventListener('keydown', function (e) {
             if (e.key === 'Escape') { closeList(); input.blur(); }
             else if (e.key === 'Enter') {
@@ -1847,13 +2098,107 @@
         syncLabel();
     }
 
+    // ── City multi-select (first filter; narrows account → contract → product)
+    // Value travels as one comma-separated param: ?city=Casablanca,Rabat
+    function _normCity(s) { return (s || '').toLowerCase().replace(/\s+/g, ''); }
+    function _selectedCities() {
+        return (document.getElementById('fldCity').value || '')
+            .split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    }
+    function _citySet() {
+        var set = {};
+        _selectedCities().forEach(function (c) { set[_normCity(c)] = true; });
+        return set;
+    }
+    function _hasCities() { return _selectedCities().length > 0; }
+    function _cityAccountIds() {
+        var set = _citySet(), ids = {};
+        document.querySelectorAll('#comboAccountList .anl-combo-opt[data-city]').forEach(function (o) {
+            if (set[o.dataset.city]) ids[o.dataset.value] = true;
+        });
+        return ids;
+    }
+    var _cityApi = null;
+    (function () {
+        var wrap   = document.querySelector('[data-multi="city"]');
+        if (!wrap) return;
+        var input  = wrap.querySelector('.anl-combo-input');
+        var hidden = document.getElementById('fldCity');
+        var list   = wrap.querySelector('.anl-combo-list');
+        var clear  = wrap.querySelector('[data-multi-clear]');
+
+        function isOpen() { return list.classList.contains('open'); }
+        function syncLabel() {
+            var sel = _selectedCities();
+            var keys = sel.map(_normCity);
+            list.querySelectorAll('.anl-multi-opt').forEach(function (o) {
+                o.classList.toggle('selected', keys.indexOf(_normCity(o.dataset.value)) !== -1);
+            });
+            wrap.classList.toggle('has-value', sel.length > 0);
+            if (isOpen()) return;   // keep the user's search text while picking
+            input.value = sel.length === 0 ? '' : (sel.length <= 2 ? sel.join(', ') : sel.length + ' ' + LBL_CITIES);
+            input.classList.toggle('selected', sel.length > 0);
+        }
+        function filterList(q) {
+            q = (q || '').toLowerCase().trim();
+            list.querySelectorAll('.anl-multi-opt').forEach(function (o) {
+                o.classList.toggle('hidden', !!q && (o.dataset.search || '').indexOf(q) === -1);
+            });
+        }
+        function openList() { list.classList.add('open'); input.value = ''; input.classList.remove('selected'); filterList(''); }
+        function closeList() { list.classList.remove('open'); syncLabel(); }
+        function commit(values) {
+            hidden.value = values.join(',');
+            syncLabel();
+            onCityChange();
+            // 'input' + data-debounce: several quick ticks → one refetch.
+            hidden.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        function toggle(value) {
+            var sel = _selectedCities();
+            var i = sel.map(_normCity).indexOf(_normCity(value));
+            if (i === -1) sel.push(value); else sel.splice(i, 1);
+            commit(sel);
+        }
+
+        input.addEventListener('focus', openList);
+        input.addEventListener('input', function () { list.classList.add('open'); filterList(input.value); });
+        input.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') { closeList(); input.blur(); }
+            else if (e.key === 'Enter') {
+                e.preventDefault();
+                var first = list.querySelector('.anl-multi-opt:not(.hidden)');
+                if (first) toggle(first.dataset.value);
+            }
+        });
+        list.addEventListener('mousedown', function (e) {
+            var opt = e.target.closest('.anl-multi-opt');
+            if (!opt) return;
+            e.preventDefault();          // keep focus in the input → list stays open
+            toggle(opt.dataset.value);
+        });
+        if (clear) clear.addEventListener('click', function (e) { e.stopPropagation(); commit([]); });
+        document.addEventListener('click', function (e) { if (!wrap.contains(e.target) && isOpen()) closeList(); });
+
+        _cityApi = { clear: function () { commit([]); }, sync: syncLabel };
+        syncLabel();
+    })();
+    function onCityChange() {
+        if (_combos.account)  _combos.account.reapply();
+        if (_combos.contract) _combos.contract.reapply();
+        if (_combos.product)  _combos.product.reapply();
+    }
+
     // ── Account ⇄ Contract chaining ──────────────────────────────────────
     var _accountFilter = '';
-    setupCombo('account');
+    setupCombo('account', function (opt) {
+        if (!opt.dataset.value) return true; // placeholder stays visible
+        return !_hasCities() || !!_citySet()[opt.dataset.city || ''];
+    });
     setupCombo('contract', function (opt) {
         if (!opt.dataset.value) return true; // placeholder stays visible
-        if (!_accountFilter) return true;
-        return (opt.dataset.account || '') === _accountFilter;
+        if (_accountFilter) return (opt.dataset.account || '') === _accountFilter;
+        return !_hasCities() || !!_citySet()[opt.dataset.city || ''];
     });
 
     // ── Active-only toggle (Active | All segmented control) ──────────────
@@ -1919,6 +2264,10 @@
             var as = (opt.dataset.accounts || '').split(',').filter(Boolean);
             return as.indexOf(accountId) !== -1;
         }
+        if (_hasCities()) {
+            var inCity = _cityAccountIds();
+            return (opt.dataset.accounts || '').split(',').some(function (a) { return inCity[a]; });
+        }
         return true;
     });
 
@@ -1946,7 +2295,9 @@
         }
     });
     _accountFilter = document.getElementById('fldAccount').value || '';
+    if (_hasCities() && _combos.account) _combos.account.reapply();
     if (_combos.contract) _combos.contract.reapply();
+    if (_hasCities() && _combos.product) _combos.product.reapply();
 
     form.querySelectorAll('[data-fire]').forEach(function (el) {
         var isDebounced = el.hasAttribute('data-debounce');
@@ -1962,10 +2313,10 @@
     // ── Breakdown table controls ─────────────────────────────────────────
     document.querySelectorAll('.anl-mode-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
-            var mode = btn.dataset.bdMode || 'none';
-            document.getElementById('fldGroup').value = (mode === 'none') ? '' : mode;
+            var mode = btn.dataset.bdMode || 'account_product';
+            document.getElementById('fldGroup').value = mode;
             document.getElementById('fldPage').value = 1;
-            fireFilterChange(true);
+            fetchBreakdown();
         });
     });
     (function () {
@@ -1977,7 +2328,7 @@
             t = setTimeout(function () {
                 document.getElementById('fldTblQ').value = s.value || '';
                 document.getElementById('fldPage').value = 1;
-                fireFilterChange(true);
+                fetchBreakdown();
             }, 250);
         });
     })();
@@ -1987,20 +2338,20 @@
         sel.addEventListener('change', function () {
             document.getElementById('fldPageSize').value = sel.value;
             document.getElementById('fldPage').value = 1;
-            fireFilterChange(true);
+            fetchBreakdown();
         });
     })();
     document.getElementById('pgPrev').addEventListener('click', function () {
         var p = parseInt(document.getElementById('fldPage').value, 10) || 1;
         if (p <= 1) return;
         document.getElementById('fldPage').value = p - 1;
-        fireFilterChange(true);
+        fetchBreakdown();
     });
     document.getElementById('pgNext').addEventListener('click', function () {
         var p = parseInt(document.getElementById('fldPage').value, 10) || 1;
         if (p >= state.breakdown_pages) return;
         document.getElementById('fldPage').value = p + 1;
-        fireFilterChange(true);
+        fetchBreakdown();
     });
 
     // Date pickers: enforce from ≤ to by cross-linking min/max
@@ -2058,6 +2409,15 @@
         });
     });
 
+    // Top Products treemap: a tile click zooms into it (ECharts zoomToNode);
+    // the reset button appears and redraws the full view.
+    prodChart.on('click', function (p) {
+        if (p && p.componentType === 'series' && p.data) {
+            document.getElementById('prodResetBtn').style.display = 'inline-flex';
+        }
+    });
+    document.getElementById('prodResetBtn').addEventListener('click', renderProd);
+
     // Metric toggle for Top Products
     document.querySelectorAll('[data-metric]').forEach(function (btn) {
         btn.addEventListener('click', function () {
@@ -2093,39 +2453,54 @@
     //   Frame 2: {level:2, contractId, contractTitle, lbls, data, ids:productIds}
     var _acctDrill  = [];
     function _acctTop() { return (_acctDrill && _acctDrill.length) ? _acctDrill[_acctDrill.length - 1] : null; }
+    // Loading effect on one card only (chart-local drills don't touch the rest).
+    function setCardLoading(card, on) {
+        if (!card) return;
+        card.classList.toggle('anl-loading', on);
+        card.setAttribute('aria-busy', on ? 'true' : 'false');
+    }
+    var _drillTokens = { month: 0, sub: 0 };
     function _drillFetch(year, month, which) {
-        var from = fmt(new Date(year, month, 1));
+        var d0 = new Date(year, month, 1);          // normalises month -1 / 12
+        year = d0.getFullYear(); month = d0.getMonth();
+        var from = fmt(d0);
         var to   = fmt(new Date(year, month + 1, 0));
         var params = currentParams();
         params.set('date_from', from);
         params.set('date_to',   to);
-        setStale(true);
+        var card = document.getElementById(which === 'month' ? 'monthlyChart' : 'submitChart').closest('.card');
+        setCardLoading(card, true);
+        var myToken = ++_drillTokens[which];
         fetch(DATA_URL + '?' + params.toString(), {
             credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }
         }).then(function (r) { return r.json(); }).then(function (d) {
+            if (myToken !== _drillTokens[which]) return;
             if (which === 'month') {
                 _monthDrill = {
+                    year: year, month: month,
                     lbls:  d.chart_timeline_lbls,
                     keys:  d.chart_timeline_keys,
                     pts:   d.chart_timeline_pts,
                     prods: d.chart_timeline_prods,
                     gran:  d.chart_granularity
                 };
-                renderMonth(); renderDrillState();
+                renderMonth();
             } else {
                 _subDrill = {
+                    year: year, month: month,
                     lbls: d.chart_timeline_lbls,
                     keys: d.chart_timeline_keys,
                     data: d.chart_submissions,
                     gran: d.chart_granularity
                 };
-                renderSub(); renderDrillState();
+                renderSub();
             }
-            setStale(false);
-        }).catch(function () { setStale(false); });
+            renderDrillState(); renderTimeNav();
+            setCardLoading(card, false);
+        }).catch(function () { if (myToken === _drillTokens[which]) setCardLoading(card, false); });
     }
-    function monthChartDrillUp() { _monthDrill = null; renderMonth(); renderDrillState(); }
-    function subChartDrillUp()   { _subDrill   = null; renderSub();   renderDrillState(); }
+    function monthChartDrillUp() { _monthDrill = null; renderMonth(); renderDrillState(); renderTimeNav(); }
+    function subChartDrillUp()   { _subDrill   = null; renderSub();   renderDrillState(); renderTimeNav(); }
     function acctChartDrillUp()  { _acctDrill.pop(); renderAcct(); renderDrillState(); }
     function acctChartDrillHome(){ _acctDrill = []; renderAcct(); renderDrillState(); }
 
@@ -2153,7 +2528,8 @@
             ? '{% url "control:analytics_account_contracts" 0 %}'.replace('/0/', '/' + pk + '/')
             : '{% url "control:analytics_contract_products" 0 %}'.replace('/0/', '/' + pk + '/');
 
-        setStale(true);
+        var acctCard = document.getElementById('accountsChart').closest('.card');
+        setCardLoading(acctCard, true);
         fetch(url + '?' + params2.toString(),
             { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } }
         ).then(function (r) { return r.json(); }).then(function (d) {
@@ -2169,8 +2545,8 @@
                 });
             }
             renderAcct(); renderDrillState();
-            setStale(false);
-        }).catch(function () { setStale(false); });
+            setCardLoading(acctCard, false);
+        }).catch(function () { setCardLoading(acctCard, false); });
     });
     document.getElementById('acctDrillUpBtn').addEventListener('click', acctChartDrillUp);
     document.getElementById('acctDrillHomeBtn').addEventListener('click', acctChartDrillHome);
@@ -2322,11 +2698,13 @@
         var _form = document.getElementById('anlForm');
         var fd = new FormData(_form);
         var parts = [];
+        var city = fd.get('city');
         var acc = fd.get('account');
         var con = fd.get('contract');
         var prod = (fd.get('product') || '').trim();
         var from = fd.get('date_from');
         var to   = fd.get('date_to');
+        if (city) parts.push('<b>' + LBL_CITY + ':</b> ' + esc(city.split(',').join(', ')));
         if (acc)  parts.push('<b>{% trans "Account" %}:</b> ' + esc(acctLookup[acc] || acc));
         if (con)  parts.push('<b>{% trans "Contract" %}:</b> ' + esc(contractLookup[con] || con));
         // Only mention the toggle when it's set to "All" (the non-default).
@@ -2524,6 +2902,9 @@
         });
         mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     })();
+
+    // Page shell rendered without data: load KPIs, charts and table now.
+    if (ANALYTICS_DEFERRED) doFetch();
 })();
 </script>
 {% endblock %}

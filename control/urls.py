@@ -115,8 +115,10 @@ urlpatterns = [
     # Analytics dashboard (cross-account points analytics; perm: control.view_analytics)
     path("analytics/",                     views.analytics_dashboard,     name="analytics_dashboard"),
     path("analytics/data/",                views.analytics_data,          name="analytics_data"),
+    path("analytics/breakdown/",           views.analytics_breakdown,     name="analytics_breakdown"),
     path("analytics/export/",              views.analytics_export_csv,    name="analytics_export_csv"),
     path("analytics/export-xlsx/",         views.analytics_export_xlsx,   name="analytics_export_xlsx"),
+    path("analytics/export-json/",         views.analytics_export_json,   name="analytics_export_json"),
     path("analytics/product/<int:pk>/",    views.analytics_product_detail, name="analytics_product_detail"),
     path("analytics/account/<int:pk>/contracts/", views.analytics_account_contracts, name="analytics_account_contracts"),
     path("analytics/contract/<int:pk>/products/", views.analytics_contract_products, name="analytics_contract_products"),
