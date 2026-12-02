@@ -2598,11 +2598,12 @@ def _day_start(d):
     return timezone.make_aware(datetime.combine(d, time.min))
 
 
-def _parse_cities(raw):
-    """'Casablanca,rabat' → ['Casablanca', 'rabat'] (trimmed, case-insensitive dedupe)."""
+def _parse_cities(values):
+    """Repeated ?city= params → trimmed list, case-insensitive dedupe. Not
+    split on commas: a stored city name may itself contain one."""
     seen, out = set(), []
-    for c in (raw or "").split(","):
-        c = c.strip()
+    for c in values:
+        c = (c or "").strip()
         if c and c.lower() not in seen:
             seen.add(c.lower())
             out.append(c)
@@ -2637,7 +2638,7 @@ def _analytics_filters(request):
     product_q     = (request.GET.get("product") or "").strip()
     account_id    = (request.GET.get("account") or "").strip()
     contract_id   = (request.GET.get("contract") or "").strip()
-    cities        = _parse_cities(request.GET.get("city"))
+    cities        = _parse_cities(request.GET.getlist("city"))
     # Active-only toggle: when a specific contract is picked it's a no-op
     # (that contract wins); otherwise narrows to Contract.STATUS_ACTIVE.
     # Default = True (match staff expectation that "contracts" means live ones).
@@ -2688,7 +2689,7 @@ def _analytics_filters(request):
         "f_product":     product_q,
         "f_account":     account_id,
         "f_contract":    contract_id,
-        "f_city":        ",".join(cities),
+        "f_city":        cities,
         "f_active_only": active_only,
         "f_sort":        sort_mode,
     }
@@ -2802,13 +2803,20 @@ def _breakdown_rows_qs(scope_qs, bd_group, tbl_q, sort_mode):
         ).annotate(total_qty=Sum("quantity"),
                    avg_pu=Avg("product_ppv"),
                    total_pts=Sum("pts"))
+        # The trailing (account code, contract id, product code) keys make the
+        # order unique, so LIMIT/OFFSET pages never repeat or skip a row.
+        unique_tail = ("contract_product__contract__account__code",
+                       "contract_product__contract_id",
+                       "contract_product__product__code")
         if sort_mode == "account":
             rows_qs = rows_qs.order_by(Lower("contract_product__contract__account__name"),
                                        Lower("contract_product__contract__title"),
-                                       Lower("contract_product__product__designation"))
+                                       Lower("contract_product__product__designation"),
+                                       *unique_tail)
         else:
             rows_qs = rows_qs.order_by("-total_pts",
-                                       Lower("contract_product__contract__account__name"))
+                                       Lower("contract_product__contract__account__name"),
+                                       *unique_tail)
     else:
         rows_qs = rows_qs.select_related(
             "contract_product__contract__account",
@@ -2993,7 +3001,7 @@ def _compute_analytics(request):
             except ValueError:
                 pass
         if filt_ctx["f_city"]:
-            prev_qs = prev_qs.filter(_city_q(_parse_cities(filt_ctx["f_city"]),
+            prev_qs = prev_qs.filter(_city_q(filt_ctx["f_city"],
                                              "contract_product__contract__account__"))
         prev_qs = prev_qs.annotate(pts=Round(ExpressionWrapper(
             F("product_ppv") * F("quantity") * F("contract_product__points_per_unit"),
@@ -3133,7 +3141,7 @@ def _compute_analytics(request):
         except ValueError:
             pass
     if filt_ctx["f_city"]:
-        all_accts_qs = all_accts_qs.filter(_city_q(_parse_cities(filt_ctx["f_city"]), ""))
+        all_accts_qs = all_accts_qs.filter(_city_q(filt_ctx["f_city"], ""))
     if filt_ctx["f_product"]:
         _pq = filt_ctx["f_product"]
         all_accts_qs = all_accts_qs.filter(
@@ -3220,7 +3228,7 @@ def _compute_analytics(request):
     if filt_ctx["f_contract"]:
         _baseline_qs = _baseline_qs.filter(contract_product__contract_id=int(filt_ctx["f_contract"]))
     if filt_ctx["f_city"]:
-        _baseline_qs = _baseline_qs.filter(_city_q(_parse_cities(filt_ctx["f_city"]),
+        _baseline_qs = _baseline_qs.filter(_city_q(filt_ctx["f_city"],
                                                    "contract_product__contract__account__"))
     if filt_ctx["f_product"]:
         _pq = filt_ctx["f_product"]
@@ -3251,7 +3259,7 @@ def _compute_analytics(request):
     export_params["group"] = bd_group
     if time_offset:
         export_params["time_offset"] = str(time_offset)
-    export_url = f"?{urlencode(export_params)}" if export_params else ""
+    export_url = f"?{urlencode(export_params, doseq=True)}" if export_params else ""
 
     return {
         **filt_ctx,

@@ -537,7 +537,10 @@
                 <input type="text" class="anl-combo-input" id="comboCityInput"
                        placeholder="{% trans 'All cities' %}" autocomplete="off">
                 <span class="anl-combo-clear" data-multi-clear title="{% trans 'Clear' %}">×</span>
-                <input type="hidden" name="city" id="fldCity" value="{{ f_city }}" data-fire data-debounce>
+                <!-- One hidden "city" input per selected city (?city=A&city=B);
+                     #fldCity carries no value, it only signals the change. -->
+                <input type="hidden" id="fldCity" data-fire data-debounce>
+                <span id="cityInputs">{% for c in f_city %}<input type="hidden" name="city" value="{{ c }}">{% endfor %}</span>
                 <div class="anl-combo-list" id="comboCityList">
                     {% for c in all_cities %}
                     <div class="anl-combo-opt anl-multi-opt" data-value="{{ c }}" data-search="{{ c|lower }}">
@@ -1579,7 +1582,7 @@
         }
         if (fd.get('date_from'))  chip('date_from', labels.date_from, fmtDateLong(fd.get('date_from')));
         if (fd.get('date_to'))    chip('date_to',   labels.date_to,   fmtDateLong(fd.get('date_to')));
-        if (fd.get('city'))       chip('city',      LBL_CITY,         fd.get('city').split(',').join(', '));
+        if (fd.getAll('city').length) chip('city', LBL_CITY, fd.getAll('city').join(', '));
         if (fd.get('account'))    chip('account',   labels.account,   acctLookup[fd.get('account')] || fd.get('account'));
         if (fd.get('contract'))   chip('contract',  labels.contract,  contractLookup[fd.get('contract')] || fd.get('contract'));
         // Toggle chip only when the non-default "All" is selected (so staff
@@ -1694,7 +1697,7 @@
         var _form = document.getElementById('anlForm');
         if (!_form) return;
         var fd = new FormData(_form);
-        var city = fd.get('city');
+        var city = fd.getAll('city').join(', ');
         var acc = fd.get('account');
         var con = fd.get('contract');
         var prod = (fd.get('product') || '').trim();
@@ -1717,7 +1720,7 @@
             function row(lbl, val) {
                 rows.push('<div class="row"><span class="lbl">' + esc(lbl) + ':</span> <span class="val">' + val + '</span></div>');
             }
-            if (city) row(LBL_CITY, esc(city.split(',').join(', ')));
+            if (city) row(LBL_CITY, esc(city));
             if (acc)  row('{% trans "Account" %}',  esc(acctLookup[acc] || acc));
             if (con)  row('{% trans "Contract" %}', esc(contractLookup[con] || con));
             if (prod) row('{% trans "Product" %}',  esc(prod));
@@ -1883,7 +1886,7 @@
         var fd = new FormData(form);
         var params = new URLSearchParams();
         for (var pair of fd.entries()) {
-            if (pair[1]) params.set(pair[0], pair[1]);
+            if (pair[1]) params.append(pair[0], pair[1]);   // append: city can repeat
         }
         if (overrides) {
             Object.keys(overrides).forEach(function (k) {
@@ -2099,11 +2102,11 @@
     }
 
     // ── City multi-select (first filter; narrows account → contract → product)
-    // Value travels as one comma-separated param: ?city=Casablanca,Rabat
+    // Values travel as repeated params: ?city=Casablanca&city=Rabat
     function _normCity(s) { return (s || '').toLowerCase().replace(/\s+/g, ''); }
     function _selectedCities() {
-        return (document.getElementById('fldCity').value || '')
-            .split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        return Array.prototype.map.call(document.querySelectorAll('#cityInputs input'),
+            function (i) { return (i.value || '').trim(); }).filter(Boolean);
     }
     function _citySet() {
         var set = {};
@@ -2148,7 +2151,13 @@
         function openList() { list.classList.add('open'); input.value = ''; input.classList.remove('selected'); filterList(''); }
         function closeList() { list.classList.remove('open'); syncLabel(); }
         function commit(values) {
-            hidden.value = values.join(',');
+            var box = document.getElementById('cityInputs');
+            box.innerHTML = '';
+            values.forEach(function (v) {
+                var i = document.createElement('input');
+                i.type = 'hidden'; i.name = 'city'; i.value = v;
+                box.appendChild(i);
+            });
             syncLabel();
             onCityChange();
             // 'input' + data-debounce: several quick ticks → one refetch.
@@ -2698,13 +2707,13 @@
         var _form = document.getElementById('anlForm');
         var fd = new FormData(_form);
         var parts = [];
-        var city = fd.get('city');
+        var city = fd.getAll('city').join(', ');
         var acc = fd.get('account');
         var con = fd.get('contract');
         var prod = (fd.get('product') || '').trim();
         var from = fd.get('date_from');
         var to   = fd.get('date_to');
-        if (city) parts.push('<b>' + LBL_CITY + ':</b> ' + esc(city.split(',').join(', ')));
+        if (city) parts.push('<b>' + LBL_CITY + ':</b> ' + esc(city));
         if (acc)  parts.push('<b>{% trans "Account" %}:</b> ' + esc(acctLookup[acc] || acc));
         if (con)  parts.push('<b>{% trans "Contract" %}:</b> ' + esc(contractLookup[con] || con));
         // Only mention the toggle when it's set to "All" (the non-default).
