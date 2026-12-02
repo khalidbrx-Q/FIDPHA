@@ -1947,17 +1947,58 @@
         updateExportLinks();
 
         setStale(true);
+        renderChips();   // chips come from the form itself: show them right away
         var myToken = ++fetchToken;
-        fetch(DATA_URL + '?' + qs, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-            .then(function (r) { return r.json(); })
+        var tableToken = ++bdToken;
+        var pending = Object.keys(SECTIONS).length + 1;
+        function oneDone() {
+            if (--pending === 0 && myToken === fetchToken) spinner.classList.remove('on');
+        }
+        // Progressive loading: one small request per section, in page order.
+        // Each card renders (and leaves its loading state) as soon as its own
+        // data arrives instead of waiting for the slowest chart.
+        Object.keys(SECTIONS).forEach(function (name) {
+            var sec = SECTIONS[name];
+            fetch(DATA_URL + '?' + qs + (qs ? '&' : '') + 'section=' + name,
+                  { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+                .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+                .then(function (data) {
+                    if (myToken !== fetchToken) return;
+                    Object.assign(state, data);
+                    sec.render();
+                    sec.cards().forEach(function (el) { setCardLoading(el, false); });
+                })
+                .catch(function () {
+                    if (myToken === fetchToken) sec.cards().forEach(function (el) { setCardLoading(el, false); });
+                })
+                .then(oneDone);
+        });
+        fetch(BREAKDOWN_URL + '?' + qs, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
             .then(function (data) {
-                if (myToken !== fetchToken) return;
+                if (tableToken !== bdToken) return;
                 Object.assign(state, data);
-                renderAll();
-                setStale(false);
+                renderBreakdown();
+                setTableLoading(false);
             })
-            .catch(function () { if (myToken === fetchToken) setStale(false); });
+            .catch(function () { if (tableToken === bdToken) setTableLoading(false); })
+            .then(oneDone);
     }
+
+    // Dashboard sections: what each one redraws and which cards it unlocks.
+    var SECTIONS = {
+        kpis:     { render: function () { renderKPIs(); },
+                    cards: function () { return [kpiSec]; } },
+        heat:     { render: function () { renderAwarded(); renderHeat(); renderScopeNote(); renderCtxSub(); renderTimeNav(); },
+                    cards: function () { return [awCard, hmCard]; } },
+        timeline: { render: function () { renderMonth(); renderSub(); renderDrillState(); renderTimeNav(); },
+                    cards: function () { return [_chartCard('monthlyChart'), _chartCard('submitChart')]; } },
+        products: { render: function () { renderProd(); },
+                    cards: function () { return [_chartCard('productsChart')]; } },
+        accounts: { render: function () { renderAcct(); renderDrillState(); },
+                    cards: function () { return [_chartCard('accountsChart')]; } }
+    };
+    function _chartCard(id) { return document.getElementById(id).closest('.card'); }
 
     // Export menu links mirror the table: every filter + mode + search
     // (pagination and chart-only params are irrelevant to a full export).
@@ -2477,6 +2518,7 @@
         var params = currentParams();
         params.set('date_from', from);
         params.set('date_to',   to);
+        params.set('section', 'timeline');   // a drill only needs that chart's data
         var card = document.getElementById(which === 'month' ? 'monthlyChart' : 'submitChart').closest('.card');
         setCardLoading(card, true);
         var myToken = ++_drillTokens[which];
