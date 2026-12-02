@@ -6,6 +6,7 @@ Playwright E2E tests for the staff Points analytics dashboard at
 account→contract chaining, chip rendering, and CSV export.
 """
 
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -130,13 +131,16 @@ def test_permission_denied_without_view_analytics(
 def test_csv_export_download(
     live_server, page, staff_user, login_as, analytics_data
 ):
-    """The CSV export link downloads a file whose body starts with the
+    """Export menu → CSV downloads a file whose body starts with the
     expected header row."""
     login_as("staff", "StaffPass123!")
     page.goto(f"{live_server.url}/control/analytics/")
+    expect(page.locator("#breakdownBody tr").first).to_be_visible()
 
+    page.locator("#exportBtn").click()
+    expect(page.locator("#exportMenu")).to_be_visible()
     with page.expect_download() as dl_info:
-        page.locator("#csvExportLink").click()
+        page.locator('#exportMenu [data-export="csv"]').click()
     download = dl_info.value
     assert download.suggested_filename.endswith(".csv")
     # Read the saved file and check the header row.
@@ -168,3 +172,100 @@ def test_account_filter_renders_chip(
         )
     # Chips bar should now mention the account.
     expect(page.locator("#chipsBar")).to_contain_text("Analytics Pharmacy")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_combo_typing_keeps_every_letter(
+    live_server, page, staff_user, login_as, analytics_data
+):
+    """Regression: typing in a filter combo kept only the last letter."""
+    login_as("staff", "StaffPass123!")
+    page.goto(f"{live_server.url}/control/analytics/")
+    box = page.locator("#comboAccountInput")
+    box.click()
+    box.press_sequentially("analy")
+    expect(box).to_have_value("analy")
+    expect(page.locator('#comboAccountList .anl-combo-opt:not(.hidden)[data-value]')).to_have_count(1)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_city_multiselect_filters_and_narrows_accounts(
+    live_server, page, staff_user, login_as, analytics_data
+):
+    """Ticking a city refreshes the data, shows a chip and narrows the
+    Account list to that city."""
+    now = timezone.now()
+    other = Account.objects.create(
+        code="PH-RBT", name="Rabat Pharmacy", city="Rabat", location="x",
+        phone="0611111111", email="r@p.ma", pharmacy_portal=True, status=STATUS_ACTIVE,
+    )
+    Contract.objects.create(title="Rabat C", designation="d", start_date=now - timedelta(days=5),
+                            end_date=now + timedelta(days=5), account=other, status=STATUS_ACTIVE)
+    login_as("staff", "StaffPass123!")
+    page.goto(f"{live_server.url}/control/analytics/")
+    expect(page.locator("#kpiTotalPoints")).to_have_text("105")
+
+    page.locator("#comboCityInput").click()
+    with page.expect_response(lambda r: "/control/analytics/data/" in r.url and "city=Rabat" in r.url):
+        page.locator('#comboCityList .anl-multi-opt[data-value="Rabat"]').click()
+    expect(page.locator("#kpiTotalPoints")).to_have_text("0")
+    expect(page.locator("#chipsBar")).to_contain_text("Rabat")
+    visible = page.locator('#comboAccountList .anl-combo-opt:not(.hidden)[data-value]:not([data-value=""])')
+    expect(visible).to_have_count(1)
+    expect(visible.first).to_contain_text("Rabat Pharmacy")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_breakdown_defaults_to_by_account(
+    live_server, page, staff_user, login_as, analytics_data
+):
+    login_as("staff", "StaffPass123!")
+    page.goto(f"{live_server.url}/control/analytics/")
+    expect(page.locator('.anl-mode-btn[data-bd-mode="account_product"]')).to_have_class(re.compile(r"\bactive\b"))
+    expect(page.locator("#breakdownBody tr")).to_have_count(1)   # 2 sales, 1 account/contract/product
+
+
+@pytest.mark.django_db(transaction=True)
+def test_drill_only_loads_its_card_and_steps_by_month(
+    live_server, page, staff_user, login_as, analytics_data
+):
+    """Drilling the Submission chart into a month only puts that card in the
+    loading state, and its arrows then move month by month."""
+    login_as("staff", "StaffPass123!")
+    page.goto(f"{live_server.url}/control/analytics/")
+    expect(page.locator("#kpiTotalPoints")).to_have_text("105")
+
+    with page.expect_response(lambda r: "/control/analytics/data/" in r.url and "date_from" in r.url):
+        # Trigger + read the loading classes in the same tick (the local
+        # response can arrive before a second round-trip would).
+        states = page.evaluate(
+            "() => { echarts.getInstanceByDom(document.getElementById('submitChart'))"
+            ".trigger('click', {componentType: 'series', dataIndex: 11});"
+            " return { sub: document.getElementById('submitChart').closest('.card').classList.contains('anl-loading'),"
+            "          kpi: document.getElementById('kpiSection').classList.contains('anl-loading'),"
+            "          month: document.getElementById('monthlyChart').closest('.card').classList.contains('anl-loading') }; }")
+    assert states == {"sub": True, "kpi": False, "month": False}
+
+    nav = page.locator('[data-tn-chart="sub"] .anl-tn-label')
+    expect(nav).not_to_have_text("")
+    first_label = nav.inner_text()
+    with page.expect_response(lambda r: "/control/analytics/data/" in r.url and "date_from" in r.url):
+        page.locator('[data-tn-chart="sub"] [data-tn-step="-1"]').click()
+    expect(nav).not_to_have_text(first_label)
+    expect(page.locator("#subUnitLbl")).not_to_have_text("batches/month")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_treemap_reset_button(
+    live_server, page, staff_user, login_as, analytics_data
+):
+    login_as("staff", "StaffPass123!")
+    page.goto(f"{live_server.url}/control/analytics/")
+    expect(page.locator("#kpiTotalPoints")).to_have_text("105")
+    reset = page.locator("#prodResetBtn")
+    expect(reset).to_be_hidden()
+    page.evaluate("() => echarts.getInstanceByDom(document.getElementById('productsChart'))"
+                  ".trigger('click', {componentType: 'series', data: {name: 'x'}})")
+    expect(reset).to_be_visible()
+    reset.click()
+    expect(reset).to_be_hidden()

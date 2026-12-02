@@ -4493,3 +4493,39 @@ msgstr "Cliquer sur Renommer le renommera en"
 #: .\control\templates\control\analytics.html
 msgid "This exact preset is already saved under this name — nothing to change."
 msgstr "Ce préréglage exact est déjà enregistré sous ce nom — rien à modifier."
+
+#: .\control\templates\control\analytics.html
+msgid "All cities"
+msgstr "Toutes les villes"
+
+#: .\control\templates\control\analytics.html
+msgid "No cities recorded on accounts"
+msgstr "Aucune ville renseignée sur les comptes"
+
+#: .\control\templates\control\analytics.html
+msgid "cities"
+msgstr "villes"
+
+#: .\control\templates\control\analytics.html
+msgid "batches/day"
+msgstr "lots/jour"
+
+#: .\control\templates\control\analytics.html
+msgid "By account"
+msgstr "Par compte"
+
+#: .\control\templates\control\analytics.html
+msgid "Download this table"
+msgstr "Télécharger ce tableau"
+
+#: .\control\templates\control\analytics.html
+msgid "Reset view"
+msgstr "Réinitialiser la vue"
+
+#: .\control\templates\control\analytics.html
+msgid "Previous month"
+msgstr "Mois précédent"
+
+#: .\control\templates\control\analytics.html
+msgid "Next month"
+msgstr "Mois suivant"

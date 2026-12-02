@@ -9,7 +9,7 @@ correctness of _compute_analytics (totals + awarded baseline).
 import csv
 import io
 import json
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.contrib.auth.models import Permission, User
@@ -200,24 +200,199 @@ class AnalyticsDataEndpointTests(AnalyticsBaseFixture):
         self.assertGreaterEqual(payload["awarded_vals"][0], 40)
 
 
-class AnalyticsCsvExportTests(AnalyticsBaseFixture):
-    """CSV export: content type, header row, and row count."""
+class AnalyticsBreakdownEndpointTests(AnalyticsBaseFixture):
+    """/control/analytics/breakdown/ — table-only page (DB-side pagination)."""
 
     def setUp(self):
         self.user = self._mk_staff(with_analytics=True)
         self.client = Client()
         self.client.force_login(self.user)
 
-    def test_csv_streams_with_expected_headers(self):
-        resp = self.client.get("/control/analytics/export/")
+    def _get(self, qs=""):
+        resp = self.client.get(f"/control/analytics/breakdown/{qs}")
+        self.assertEqual(resp.status_code, 200)
+        return json.loads(resp.content)
+
+    def test_denied_without_perm(self):
+        c = Client()
+        c.force_login(self._mk_staff(with_analytics=False))
+        self.assertEqual(c.get("/control/analytics/breakdown/").status_code, 403)
+
+    def test_returns_only_table_keys(self):
+        payload = self._get("?group=none")
+        self.assertEqual(payload["breakdown_total"], 3)
+        self.assertNotIn("kpi_total_points", payload)
+        self.assertNotIn("chart_timeline_pts", payload)
+
+    def test_default_mode_is_by_account(self):
+        payload = self._get()
+        self.assertEqual(payload["breakdown_group"], "account_product")
+        self.assertEqual(payload["breakdown_total"], 1)
+
+    def test_pagination_slices_newest_first(self):
+        page1 = self._get("?group=none&page_size=10&page=1")
+        self.assertEqual(page1["breakdown_pages"], 1)
+        dates = [r["sale_datetime"] for r in page1["breakdown"]]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+
+    def test_page_beyond_last_is_clamped(self):
+        payload = self._get("?group=none&page=99")
+        self.assertEqual(payload["breakdown_page"], 1)
+        self.assertEqual(len(payload["breakdown"]), 3)
+
+    def test_unknown_page_size_falls_back_to_default(self):
+        self.assertEqual(self._get("?page_size=5000")["breakdown_page_size"], 25)
+
+    def test_grouped_mode_sums_per_account_contract_product(self):
+        payload = self._get("?group=account_product")
+        self.assertEqual(payload["breakdown_total"], 1)
+        row = payload["breakdown"][0]
+        self.assertEqual(row["total_qty"], 11)    # 2 + 5 + 4
+        self.assertEqual(row["total_pts"], 110)   # 20 + 50 + 40
+
+    def test_search_filters_in_database(self):
+        self.assertEqual(self._get("?group=none&tbl_q=analytics")["breakdown_total"], 3)
+        self.assertEqual(self._get("?group=none&tbl_q=no-such-thing")["breakdown_total"], 0)
+        self.assertEqual(self._get("?tbl_q=analytics")["breakdown_total"], 1)
+        self.assertEqual(self._get("?tbl_q=no-such-thing")["breakdown_total"], 0)
+
+
+class AnalyticsCityFilterTests(AnalyticsBaseFixture):
+    """?city= accepts several comma-separated cities, case-insensitively."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.account.city = "Casablanca"
+        cls.account.save()
+        now = timezone.now()
+        other = Account.objects.create(
+            code="PH-RBT", name="Rabat Pharmacy", city="Rabat", location="L",
+            phone="0622222222", email="r@p.ma", pharmacy_portal=True, status=STATUS_ACTIVE,
+        )
+        ocontract = Contract.objects.create(
+            title="Rabat Contract", designation="d", start_date=now - timedelta(days=30),
+            end_date=now + timedelta(days=30), account=other, status=STATUS_ACTIVE,
+        )
+        ocp = Contract_Product.objects.create(contract=ocontract, product=cls.product,
+                                              external_designation="RBTX")
+        _mk_sale(ocp, now - timedelta(days=2), qty=10)   # 100 pts in Rabat
+
+    def setUp(self):
+        self.client = Client()
+        self.client.force_login(self._mk_staff(with_analytics=True))
+
+    def _points(self, qs):
+        return json.loads(self.client.get(f"/control/analytics/data/{qs}").content)["kpi_total_points"]
+
+    def test_single_city(self):
+        self.assertEqual(self._points("?city=Casablanca"), 110)
+        self.assertEqual(self._points("?city=rabat"), 100)
+
+    def test_several_cities_are_combined(self):
+        self.assertEqual(self._points("?city=casablanca,Rabat"), 210)
+        self.assertEqual(self._points(""), 210)
+
+    def test_unknown_city_matches_nothing(self):
+        self.assertEqual(self._points("?city=Nowhere"), 0)
+
+    def test_city_narrows_points_per_account_chart(self):
+        payload = json.loads(self.client.get("/control/analytics/data/?city=Rabat").content)
+        self.assertEqual(payload["chart_acct_labels"], ["Rabat Pharmacy"])
+
+    def test_dashboard_lists_distinct_cities(self):
+        resp = self.client.get("/control/analytics/")
+        self.assertEqual(resp.context["all_cities"], ["Casablanca", "Rabat"])
+
+
+class AnalyticsDateBoundaryTests(AnalyticsBaseFixture):
+    """Date filters are inclusive of the whole local day on both ends."""
+
+    def setUp(self):
+        self.user = self._mk_staff(with_analytics=True)
+        self.client = Client()
+        self.client.force_login(self.user)
+
+    def test_last_day_included_next_midnight_excluded(self):
+        day = (timezone.localtime() - timedelta(days=20)).date()
+        late = timezone.make_aware(datetime.combine(day, time(23, 30)))
+        _mk_sale(self.cp, late, qty=1)                         # 10 pts, inside
+        _mk_sale(self.cp, late + timedelta(minutes=30), qty=3)  # 00:00 next day, outside
+        qs = f"?date_from={day.isoformat()}&date_to={day.isoformat()}"
+        payload = json.loads(self.client.get(f"/control/analytics/data/{qs}").content)
+        self.assertEqual(payload["kpi_total_points"], 10)
+        self.assertEqual(payload["breakdown_total"], 1)
+
+
+class AnalyticsDashboardShellTests(AnalyticsBaseFixture):
+    """The page itself renders without aggregating sales (data loads via JSON)."""
+
+    def test_shell_is_deferred_and_lightweight(self):
+        c = Client()
+        c.force_login(self._mk_staff(with_analytics=True))
+        resp = c.get("/control/analytics/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.context["analytics_deferred"])
+        self.assertNotIn("kpi_total_points", resp.context)
+
+
+class AnalyticsCsvExportTests(AnalyticsBaseFixture):
+    """Exports (CSV / Excel / JSON) mirror the breakdown table."""
+
+    def setUp(self):
+        self.user = self._mk_staff(with_analytics=True)
+        self.client = Client()
+        self.client.force_login(self.user)
+
+    def _csv_rows(self, qs=""):
+        resp = self.client.get(f"/control/analytics/export/{qs}")
         self.assertEqual(resp.status_code, 200)
         self.assertIn("text/csv", resp["Content-Type"])
         body = b"".join(resp.streaming_content).decode("utf-8-sig")
-        reader = csv.reader(io.StringIO(body))
-        rows = list(reader)
-        header = rows[0]
+        return list(csv.reader(io.StringIO(body)))
+
+    def test_csv_streams_with_expected_headers(self):
+        rows = self._csv_rows("?group=none")
         # Spot-check a few headers that must stay stable (external consumers).
-        for col in ("Account Code", "Product Code", "Qty", "Points"):
-            self.assertIn(col, header)
-        # 3 accepted sales → 3 data rows.
-        self.assertEqual(len(rows) - 1, 3)
+        for col in ("Sale Date", "Account Code", "Product Code", "Qty", "Points"):
+            self.assertIn(col, rows[0])
+        self.assertEqual(len(rows) - 1, 3)   # 3 accepted sales → 3 data rows
+
+    def test_csv_default_is_by_account(self):
+        rows = self._csv_rows()
+        for col in ("Account Code", "Contract", "Product Code", "Qty", "Points"):
+            self.assertIn(col, rows[0])
+        self.assertEqual(len(rows) - 1, 1)
+        self.assertEqual(rows[1][rows[0].index("Points")], "110")
+
+    def test_csv_follows_table_search(self):
+        self.assertEqual(len(self._csv_rows("?group=none&tbl_q=no-such-thing")) - 1, 0)
+
+    def test_json_export(self):
+        resp = self.client.get("/control/analytics/export-json/?group=none")
+        self.assertEqual(resp.status_code, 200)
+        data = json.loads(b"".join(resp.streaming_content))
+        self.assertEqual(len(data), 3)
+        self.assertEqual(sum(r["Points"] for r in data), 110)
+        self.assertIn('.json"', resp["Content-Disposition"])
+
+    def test_xlsx_export(self):
+        from openpyxl import load_workbook
+        resp = self.client.get("/control/analytics/export-xlsx/")
+        self.assertEqual(resp.status_code, 200)
+        rows = list(load_workbook(io.BytesIO(resp.content), read_only=True).active.iter_rows(values_only=True))
+        self.assertEqual(rows[0][0], "Account Code")
+        self.assertEqual(len(rows) - 1, 1)
+        self.assertEqual(rows[1][-1], 110)
+
+    def test_exports_neutralise_formula_cells(self):
+        self.account.name = "=HYPERLINK(\"http://x\")"
+        self.account.save()
+        rows = self._csv_rows()
+        self.assertTrue(rows[1][rows[0].index("Account Name")].startswith("'="))
+
+    def test_exports_denied_without_perm(self):
+        c = Client()
+        c.force_login(self._mk_staff(with_analytics=False))
+        for url in ("export/", "export-xlsx/", "export-json/"):
+            self.assertEqual(c.get(f"/control/analytics/{url}").status_code, 403)
