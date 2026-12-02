@@ -55,7 +55,7 @@ jobs:
   # ─── Job 1 ─── Lint ─────────────────────────────────────────────────────
   lint:
     name: Lint (ruff)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -78,7 +78,7 @@ jobs:
   # ─── Job 2 ─── Unit tests ───────────────────────────────────────────────
   unit:
     name: Unit tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     services:
       postgres:
@@ -139,7 +139,9 @@ jobs:
   # ─── Job 3 ─── End-to-end tests ─────────────────────────────────────────
   e2e:
     name: E2E tests (Playwright)
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, where Playwright 1.59 cannot
+    # install Chromium. Move to a newer image together with a Playwright bump.
+    runs-on: ubuntu-24.04
 
     services:
       postgres:
@@ -216,7 +218,7 @@ jobs:
   # handle pushes to develop → fidpha-staging and main → fidpha-prod.
   deploy:
     name: Deploy to Fly.io (fidpha-dev)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [lint, unit, e2e]
     if: >-
       github.event_name == 'push' &&
