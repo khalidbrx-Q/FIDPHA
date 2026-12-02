@@ -357,6 +357,107 @@ class AnalyticsDashboardShellTests(AnalyticsBaseFixture):
         self.assertNotIn("kpi_total_points", resp.context)
 
 
+class AnalyticsSectionTests(AnalyticsBaseFixture):
+    """?section= returns one part of the dashboard; results are cached."""
+
+    def setUp(self):
+        self.client = Client()
+        self.client.force_login(self._mk_staff(with_analytics=True))
+
+    def _get(self, qs):
+        return self.client.get(f"/control/analytics/data/{qs}")
+
+    def test_each_section_returns_only_its_keys(self):
+        expected = {
+            "kpis": "kpi_total_points", "heat": "heatmap_data", "timeline": "chart_timeline_pts",
+            "products": "chart_top_products", "accounts": "chart_acct_labels",
+        }
+        for section, key in expected.items():
+            payload = json.loads(self._get(f"?section={section}").content)
+            self.assertIn(key, payload, section)
+            for other, other_key in expected.items():
+                if other != section:
+                    self.assertNotIn(other_key, payload, f"{section} leaked {other}")
+            self.assertNotIn("breakdown", payload)
+            self.assertIn("f_date_from", payload)   # filters always included
+
+    def test_several_sections_and_full_payload_agree(self):
+        full = json.loads(self._get("").content)
+        part = json.loads(self._get("?section=kpis,heat").content)
+        self.assertEqual(part["kpi_total_points"], full["kpi_total_points"])
+        self.assertEqual(part["awarded_vals"], full["awarded_vals"])
+        self.assertIn("breakdown", full)
+
+    def test_unknown_section_is_rejected(self):
+        resp = self._get("?section=kpis,nope")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("nope", json.loads(resp.content)["error"])
+
+    def test_second_request_is_served_from_cache(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as cold:
+            self._get("?section=heat")
+        with CaptureQueriesContext(connection) as warm:
+            self._get("?section=heat")
+        self.assertLess(len(warm.captured_queries), len(cold.captured_queries))
+        self.assertFalse(any("SUBSTR" in q["sql"] or "django_datetime" in q["sql"]
+                             for q in warm.captured_queries))
+
+    def test_new_sale_refreshes_cached_results(self):
+        from django.core.cache import cache
+        before = json.loads(self._get("?section=kpis").content)["kpi_total_points"]
+        _mk_sale(self.cp, timezone.now() - timedelta(days=4), qty=1)   # +10 pts
+        cache.delete("anl:fp")   # skip the 15 s fingerprint reuse window
+        after = json.loads(self._get("?section=kpis").content)["kpi_total_points"]
+        self.assertEqual(after, before + 10)
+
+    def test_accepting_a_sale_changes_the_fingerprint(self):
+        from django.core.cache import cache
+        from control.views import _analytics_fingerprint
+        sale = _mk_sale(self.cp, timezone.now() - timedelta(days=6), qty=1, status=Sale.STATUS_PENDING)
+        cache.delete("anl:fp")
+        fp1 = _analytics_fingerprint()
+        Sale.objects.filter(pk=sale.pk).update(status=Sale.STATUS_ACCEPTED, reviewed_at=timezone.now())
+        cache.delete("anl:fp")
+        self.assertNotEqual(_analytics_fingerprint(), fp1)
+
+
+class LocalBucketsTests(AnalyticsBaseFixture):
+    """_local_buckets must match Django's own TruncDay / TruncMonth in local time."""
+
+    def _compare(self, granularity):
+        from django.db.models import Sum
+        from django.db.models.functions import TruncDay, TruncMonth
+        from control.views import _local_buckets
+        qs = Sale.objects.filter(contract_product=self.cp)
+        fmt = "%Y-%m-%d" if granularity == "day" else "%Y-%m"
+        trunc = TruncDay("sale_datetime") if granularity == "day" else TruncMonth("sale_datetime")
+        expected = {r["b"].strftime(fmt): r["q"] for r in
+                    qs.annotate(b=trunc).values("b").annotate(q=Sum("quantity"))}
+        got = {k: int(v["sum"]) for k, v in _local_buckets(qs, granularity, sum_field="quantity").items()}
+        self.assertEqual(got, expected)
+
+    def test_matches_trunc_around_midnight_and_month_end(self):
+        utc = timezone.get_fixed_timezone(0)
+        # 23:30 UTC is already the next day in Casablanca (UTC+1 outside Ramadan).
+        for when in (datetime(2026, 1, 31, 23, 30, tzinfo=utc), datetime(2026, 2, 1, 0, 30, tzinfo=utc),
+                     datetime(2026, 2, 28, 22, 59, tzinfo=utc), datetime(2026, 2, 28, 23, 0, tzinfo=utc),
+                     datetime(2025, 3, 15, 23, 30, tzinfo=utc)):   # during the 2025 Ramadan switch to UTC+0
+            _mk_sale(self.cp, when, qty=1)
+        self._compare("day")
+        self._compare("month")
+
+    def test_distinct_counts_per_bucket(self):
+        from control.views import _local_buckets
+        utc = timezone.get_fixed_timezone(0)
+        _mk_sale(self.cp, datetime(2026, 4, 2, 9, 0, tzinfo=utc), qty=1)
+        _mk_sale(self.cp, datetime(2026, 4, 2, 15, 0, tzinfo=utc), qty=1)
+        qs = Sale.objects.filter(sale_datetime__date="2026-04-02")
+        out = _local_buckets(qs, "day", distinct_field="contract_product__product")
+        self.assertEqual(out["2026-04-02"]["distinct"], 1)   # same product twice → 1
+
+
 class AnalyticsCsvExportTests(AnalyticsBaseFixture):
     """Exports (CSV / Excel / JSON) mirror the breakdown table."""
 

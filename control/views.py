@@ -2892,70 +2892,108 @@ def _analytics_breakdown(request, scope_qs, sort_mode):
     }
 
 
-def _compute_analytics(request):
+def _local_buckets(qs, granularity, sum_field=None, distinct_field=None):
     """
-    Core data computation. Enhancements over the first version:
-      · month window follows the filter date range when set
-      · previous-period comparison KPIs
-      · pending-points KPI
-      · daily heatmap data
-      · top products with 3 metric alternatives (points / qty / revenue)
-      · breakdown pagination + inline search
+    Group sales into local-time buckets: {key: {"sum": float, "distinct": int}}
+    with key "YYYY-MM-DD" (granularity "day") or "YYYY-MM" ("month").
+
+    On PostgreSQL the database truncates natively (TruncDay / TruncMonth).
+    On SQLite those truncations run a Python timezone conversion for every
+    row, which dominated the dashboard's response time. There, rows are
+    grouped by their stored UTC hour ("YYYY-MM-DD HH", a native substring)
+    and each hour — at most ~8,800 a year — is converted to local time in
+    Python. Every hour falls entirely inside one local day, DST included, so
+    the result is identical to TruncDay / TruncMonth.
     """
-    from datetime import datetime, timezone as dt_tz, timedelta
-    from django.db.models import Sum, Count, Min, F, ExpressionWrapper, FloatField
-    from django.db.models.functions import TruncMonth, TruncDay, Round
+    from datetime import datetime, timezone as dt_tz
+    from django.db import connection
+    from django.db.models import CharField, Count, Sum
+    from django.db.models.functions import Substr, TruncDay, TruncMonth
 
-    qs, filt_ctx = _analytics_filters(request)
-    sort_mode     = filt_ctx["f_sort"]
+    fmt = "%Y-%m-%d" if granularity == "day" else "%Y-%m"
+    group_by = [distinct_field] if distinct_field else []
+    agg = {"_s": Sum(sum_field)} if sum_field else {"_n": Count("pk")}
 
-    product_metric = (request.GET.get("metric") or "points").strip()
-    if product_metric not in ("points", "qty", "revenue"):
-        product_metric = "points"
+    if connection.vendor == "sqlite":
+        rows = (qs.annotate(_b=Substr("sale_datetime", 1, 13, output_field=CharField()))
+                .values("_b", *group_by).annotate(**agg))
+        tz = timezone.get_current_timezone()
+        by_day = granularity == "day"
+        hour_key = {}
 
-    # Everything on this page is accepted-sales-only (that's what generates
-    # points). scope_qs is kept as an alias so downstream aggregation code
-    # stays readable.
-    accepted_qs = qs.filter(status=Sale.STATUS_ACCEPTED)
-    pending_qs  = qs.filter(status=Sale.STATUS_PENDING)
-    scope_qs    = accepted_qs
+        def key_of(raw):
+            # raw = "YYYY-MM-DD HH" (UTC). Sliced by hand: strptime was the
+            # single biggest cost here (~8,800 calls per year of data).
+            k = hour_key.get(raw)
+            if k is None:
+                lt = datetime(int(raw[0:4]), int(raw[5:7]), int(raw[8:10]), int(raw[11:13]),
+                              tzinfo=dt_tz.utc).astimezone(tz)
+                k = (f"{lt.year:04d}-{lt.month:02d}-{lt.day:02d}" if by_day
+                     else f"{lt.year:04d}-{lt.month:02d}")
+                hour_key[raw] = k
+            return k
+    else:
+        trunc = TruncDay("sale_datetime") if granularity == "day" else TruncMonth("sale_datetime")
+        rows = qs.annotate(_b=trunc).values("_b", *group_by).annotate(**agg)
 
-    now = timezone.now()
-    date_from = _parse_date(filt_ctx["f_date_from"])
-    date_to   = _parse_date(filt_ctx["f_date_to"])
+        def key_of(raw):
+            return raw.strftime(fmt)
 
-    # Global time-nav offset shared by every time-aware chart (negative =
-    # years back). Only applied when no explicit date filter is set — explicit
-    # dates always win.
-    try:
-        time_offset = int(request.GET.get("time_offset") or 0)
-    except (TypeError, ValueError):
-        time_offset = 0
+    out = {}
+    for r in rows:
+        b = out.setdefault(key_of(r["_b"]), {"sum": 0.0, "ids": set()})
+        if sum_field:
+            b["sum"] += float(r["_s"] or 0)
+        if distinct_field:
+            b["ids"].add(r[distinct_field])
+    return {k: {"sum": v["sum"], "distinct": len(v["ids"])} for k, v in out.items()}
 
-    def _shift_year(dt, years):
-        """Shift a datetime back/forward by whole years, clamping Feb 29."""
+
+class _AnalyticsScope:
+    """What every analytics section needs for one request (cheap to build:
+    querysets are lazy, nothing is queried here)."""
+
+    def __init__(self, request):
+        self.request = request
+        self.qs, self.filt = _analytics_filters(request)
+        self.accepted = self.qs.filter(status=Sale.STATUS_ACCEPTED)
+        self.pending = self.qs.filter(status=Sale.STATUS_PENDING)
+        self.now = timezone.now()
+        self.date_from = _parse_date(self.filt["f_date_from"])
+        self.date_to = _parse_date(self.filt["f_date_to"])
+        # Global time-nav offset shared by every time-aware chart (negative =
+        # years back). Only applied when no explicit date filter is set —
+        # explicit dates always win.
         try:
-            return dt.replace(year=dt.year + years)
-        except ValueError:
-            return dt.replace(year=dt.year + years, day=28)
+            self.time_offset = int(request.GET.get("time_offset") or 0)
+        except (TypeError, ValueError):
+            self.time_offset = 0
+        self.shifted_now = self.now
+        if not self.date_from and not self.date_to and self.time_offset:
+            try:
+                self.shifted_now = self.now.replace(year=self.now.year + self.time_offset)
+            except ValueError:  # Feb 29
+                self.shifted_now = self.now.replace(year=self.now.year + self.time_offset, day=28)
+        metric = (request.GET.get("metric") or "points").strip()
+        self.product_metric = metric if metric in ("points", "qty", "revenue") else "points"
 
-    month_now = now
-    heat_now  = now
-    if not date_from and not date_to and time_offset:
-        month_now = _shift_year(now, time_offset)
-        heat_now  = _shift_year(now, time_offset)
 
-    # ── KPIs ────────────────────────────────────────────────────────────────
+def _section_kpis(s):
+    from datetime import timedelta
+    from django.db.models import Sum, Min, F, ExpressionWrapper, FloatField
+    from django.db.models.functions import Round
+
+    accepted_qs, filt_ctx = s.accepted, s.filt
+    date_from, date_to, now = s.date_from, s.date_to, s.now
+
     total_points   = int(accepted_qs.aggregate(t=Sum("pts"))["t"] or 0)
-    total_products = scope_qs.values("contract_product__product").distinct().count()
-    total_accounts = scope_qs.values("contract_product__contract__account").distinct().count()
-    pending_points = int(pending_qs.aggregate(t=Sum("pts"))["t"] or 0)
+    total_products = accepted_qs.values("contract_product__product").distinct().count()
+    total_accounts = accepted_qs.values("contract_product__contract__account").distinct().count()
+    pending_points = int(s.pending.aggregate(t=Sum("pts"))["t"] or 0)
 
-    # Dynamic second KPI: daily average of accepted points over the active
-    # window. If date_from/date_to are set, that's the window; otherwise we
-    # span the whole data range in scope (earliest sale → today) so the
-    # average reflects real activity rather than an arbitrary 30-day slice
-    # that may contain no data.
+    # Daily average of accepted points over the active window. If both date
+    # bounds are set, that's the window; otherwise span the whole data range
+    # in scope (earliest sale → today) so the average reflects real activity.
     if date_from and date_to and date_to >= date_from:
         avg_days = (date_to - date_from).days + 1
         total_for_avg = total_points
@@ -3007,103 +3045,99 @@ def _compute_analytics(request):
             F("product_ppv") * F("quantity") * F("contract_product__points_per_unit"),
             output_field=FloatField(),
         )))
-        prev_acc  = prev_qs.filter(status=Sale.STATUS_ACCEPTED)
-        prev_scope = prev_acc
-        kpi_prev["points"]   = _pct(total_points,      int(prev_acc.aggregate(t=Sum("pts"))["t"] or 0))
-        kpi_prev["products"] = _pct(total_products,    prev_scope.values("contract_product__product").distinct().count())
-        kpi_prev["accounts"] = _pct(total_accounts,    prev_scope.values("contract_product__contract__account").distinct().count())
+        prev_acc = prev_qs.filter(status=Sale.STATUS_ACCEPTED)
+        kpi_prev["points"]   = _pct(total_points,   int(prev_acc.aggregate(t=Sum("pts"))["t"] or 0))
+        kpi_prev["products"] = _pct(total_products, prev_acc.values("contract_product__product").distinct().count())
+        kpi_prev["accounts"] = _pct(total_accounts, prev_acc.values("contract_product__contract__account").distinct().count())
 
-    # ── Timeline chart — adaptive granularity ──────────────────────────────
-    # Switch to daily bars when the filtered window is ≤ 60 days; otherwise
-    # fall back to monthly (default 12 months when nothing is filtered).
+    return {
+        "kpi_total_points":    total_points,
+        "kpi_daily_avg":       daily_avg_points,
+        "kpi_avg_days":        avg_days,
+        "kpi_total_products":  total_products,
+        "kpi_total_accounts":  total_accounts,
+        "kpi_pending_points":  pending_points,
+        "kpi_prev":            kpi_prev,
+    }
+
+
+def _section_timeline(s):
+    """Monthly Overview + Submission Frequency (adaptive day/month granularity)."""
+    from datetime import datetime, timezone as dt_tz, timedelta
+
+    accepted_qs, date_from, date_to = s.accepted, s.date_from, s.date_to
+
+    # Daily bars when the filtered window is ≤ 60 days; otherwise monthly
+    # (default 12 months when nothing is filtered).
     use_daily = bool(date_from and date_to and (date_to - date_from).days <= 60)
 
     if use_daily:
         granularity = "day"
-        day_count = (date_to - date_from).days + 1
-        day_dates = [date_from + timedelta(days=i) for i in range(day_count)]
-        timeline_keys  = [d.strftime("%Y-%m-%d") for d in day_dates]
-        timeline_lbls  = [d.strftime("%d %b") for d in day_dates]
-        window_start   = datetime(date_from.year, date_from.month, date_from.day, tzinfo=dt_tz.utc)
-
-        daily_qs = (
-            accepted_qs.filter(sale_datetime__gte=_day_start(date_from),
-                               sale_datetime__lt=_day_start(date_to + timedelta(days=1)))
-            .annotate(bucket=TruncDay("sale_datetime"))
-            .values("bucket")
-            .annotate(total_pts=Sum("pts"),
-                      unique_products=Count("contract_product__product", distinct=True))
-        )
-        dmap = {r["bucket"].strftime("%Y-%m-%d"): r for r in daily_qs}
-        chart_timeline_pts   = [int(dmap.get(k, {}).get("total_pts") or 0) for k in timeline_keys]
-        chart_timeline_prods = [dmap.get(k, {}).get("unique_products") or 0 for k in timeline_keys]
-
-        sub_daily = (
-            scope_qs.filter(sale_datetime__gte=_day_start(date_from),
-                            sale_datetime__lt=_day_start(date_to + timedelta(days=1)))
-            .annotate(bucket=TruncDay("sale_datetime"))
-            .values("bucket")
-            .annotate(batches=Count("sale_import__batch_id", distinct=True))
-        )
-        smap = {r["bucket"].strftime("%Y-%m-%d"): int(r["batches"] or 0) for r in sub_daily}
-        chart_submissions = [smap.get(k, 0) for k in timeline_keys]
+        day_dates = [date_from + timedelta(days=i) for i in range((date_to - date_from).days + 1)]
+        timeline_keys = [d.strftime("%Y-%m-%d") for d in day_dates]
+        timeline_lbls = [d.strftime("%d %b") for d in day_dates]
+        window_qs = accepted_qs.filter(sale_datetime__gte=_day_start(date_from),
+                                       sale_datetime__lt=_day_start(date_to + timedelta(days=1)))
     else:
         granularity = "month"
-        month_dates, timeline_keys, timeline_lbls, window_start = _month_window(date_from, date_to, month_now)
-        # Exclusive upper bound = first day of month AFTER the last one in the
-        # window. Used both to bound the query and to compute has_next.
-        _last_month = month_dates[-1]
-        if _last_month.month == 12:
-            window_end_excl = datetime(_last_month.year + 1, 1, 1, tzinfo=dt_tz.utc)
+        month_dates, timeline_keys, timeline_lbls, window_start = _month_window(date_from, date_to, s.shifted_now)
+        # Exclusive upper bound = first day of the month AFTER the window.
+        last = month_dates[-1]
+        if last.month == 12:
+            window_end_excl = datetime(last.year + 1, 1, 1, tzinfo=dt_tz.utc)
         else:
-            window_end_excl = datetime(_last_month.year, _last_month.month + 1, 1, tzinfo=dt_tz.utc)
-        monthly_qs = (
-            accepted_qs.filter(sale_datetime__gte=window_start, sale_datetime__lt=window_end_excl)
-            .annotate(bucket=TruncMonth("sale_datetime"))
-            .values("bucket")
-            .annotate(total_pts=Sum("pts"),
-                      unique_products=Count("contract_product__product", distinct=True))
-        )
-        mmap = {r["bucket"].strftime("%Y-%m"): r for r in monthly_qs}
-        chart_timeline_pts   = [int(mmap.get(k, {}).get("total_pts") or 0) for k in timeline_keys]
-        chart_timeline_prods = [mmap.get(k, {}).get("unique_products") or 0 for k in timeline_keys]
+            window_end_excl = datetime(last.year, last.month + 1, 1, tzinfo=dt_tz.utc)
+        window_qs = accepted_qs.filter(sale_datetime__gte=window_start, sale_datetime__lt=window_end_excl)
 
-        sub_qs = (
-            scope_qs.filter(sale_datetime__gte=window_start, sale_datetime__lt=window_end_excl)
-            .annotate(bucket=TruncMonth("sale_datetime"))
-            .values("bucket")
-            .annotate(batches=Count("sale_import__batch_id", distinct=True))
-        )
-        submap = {r["bucket"].strftime("%Y-%m"): int(r["batches"] or 0) for r in sub_qs}
-        chart_submissions = [submap.get(k, 0) for k in timeline_keys]
+    points = _local_buckets(window_qs, granularity, sum_field="pts",
+                            distinct_field="contract_product__product")
+    batches = _local_buckets(window_qs, granularity, distinct_field="sale_import__batch_id")
+    chart_timeline_pts   = [int(points.get(k, {}).get("sum") or 0) for k in timeline_keys]
+    chart_timeline_prods = [points.get(k, {}).get("distinct") or 0 for k in timeline_keys]
+    chart_submissions    = [batches.get(k, {}).get("distinct") or 0 for k in timeline_keys]
 
-    # Time-nav flags: are there any accepted sales (same scope filters) before
-    # the current monthly window / after the current monthly window?
+    # Time-nav flags: any accepted sales (same filters) before / after the window?
     if granularity == "month":
         month_has_prev = accepted_qs.filter(sale_datetime__lt=window_start).exists()
-        month_has_next = (time_offset < 0) and \
+        month_has_next = (s.time_offset < 0) and \
             accepted_qs.filter(sale_datetime__gte=window_end_excl).exists()
     else:
         month_has_prev = month_has_next = False
 
-    # Cumulative points — running sum of chart_timeline_pts; same granularity.
-    cumulative_pts = []
-    _running = 0
+    cumulative_pts, running = [], 0
     for v in chart_timeline_pts:
-        _running += int(v or 0)
-        cumulative_pts.append(_running)
+        running += int(v or 0)
+        cumulative_pts.append(running)
 
-    # ── Top products — 3 metric alternatives (points | qty | revenue) ──────
-    tp_qs = (
-        accepted_qs.values("contract_product__product_id",
-                           "contract_product__product__designation")
+    return {
+        "chart_timeline_lbls":  timeline_lbls,
+        "chart_timeline_keys":  timeline_keys,
+        "chart_timeline_pts":   chart_timeline_pts,
+        "chart_timeline_prods": chart_timeline_prods,
+        "chart_cumulative":     cumulative_pts,
+        "chart_granularity":    granularity,
+        "chart_submissions":    chart_submissions,
+        "month_has_prev":       month_has_prev,
+        "month_has_next":       month_has_next,
+        "month_window_from":    timeline_keys[0] if timeline_keys else "",
+        "month_window_to":      timeline_keys[-1] if timeline_keys else "",
+    }
+
+
+def _section_products(s):
+    """Top products — 3 metric alternatives (points | qty | revenue)."""
+    from django.db.models import Sum, F, ExpressionWrapper, FloatField
+
+    tp_rows = list(
+        s.accepted.values("contract_product__product_id",
+                          "contract_product__product__designation")
         .annotate(points=Sum("pts"),
                   qty=Sum("quantity"),
                   revenue=Sum(ExpressionWrapper(
                       F("product_ppv") * F("quantity"), output_field=FloatField()
                   )))
     )
-    tp_rows = list(tp_qs)
+
     def _top(metric_key, n=30):
         out = []
         for r in sorted(tp_rows, key=lambda x: -(float(x[metric_key] or 0)))[:n]:
@@ -3116,17 +3150,19 @@ def _compute_analytics(request):
                 "value": round(v, 2) if metric_key == "revenue" else int(v),
             })
         return out
-    top_products_sets = {
-        "points":  _top("points"),
-        "qty":     _top("qty"),
-        "revenue": _top("revenue"),
-    }
 
-    # ── Points per account ─────────────────────────────────────────────────
-    # Enumerate every account "in scope" (has at least one Contract that
-    # matches the active filters) and zero-fill the ones without accepted
-    # sales — so staff can see which accounts aren't earning instead of them
-    # vanishing from the chart. No top-N cap.
+    return {"chart_top_products": {"points": _top("points"), "qty": _top("qty"), "revenue": _top("revenue")}}
+
+
+def _section_accounts(s):
+    """
+    Points per account. Every account "in scope" (has at least one Contract
+    matching the active filters) is listed, zero-filled when it has no
+    accepted sales, so staff see which accounts aren't earning. No top-N cap.
+    """
+    from django.db.models import Sum
+
+    filt_ctx = s.filt
     all_accts_qs = Account.objects.filter(contracts__isnull=False)
     if filt_ctx["f_active_only"] and not filt_ctx["f_contract"]:
         all_accts_qs = all_accts_qs.filter(contracts__status=Contract.STATUS_ACTIVE)
@@ -3148,74 +3184,66 @@ def _compute_analytics(request):
             Q(contracts__contract_product__product__designation__icontains=_pq)
             | Q(contracts__contract_product__product__code__icontains=_pq)
         )
-    all_accts_in_scope = list(all_accts_qs.distinct().values("id", "code", "name"))
+    accts = list(all_accts_qs.distinct().values("id", "code", "name"))
 
-    pts_rows = (accepted_qs
-                .values("contract_product__contract__account_id")
-                .annotate(pts=Sum("pts")))
-    pts_map = {r["contract_product__contract__account_id"]: int(r["pts"] or 0) for r in pts_rows}
+    pts_map = {r["contract_product__contract__account_id"]: int(r["pts"] or 0)
+               for r in s.accepted.values("contract_product__contract__account_id").annotate(pts=Sum("pts"))}
+    pairs = [(a, pts_map.get(a["id"], 0)) for a in accts]
+    pairs.sort(key=lambda t: (-t[1], (t[0]["name"] or "").lower()))
+    return {
+        "chart_acct_labels": [(a["name"] or a["code"] or "—") for a, _p in pairs],
+        "chart_acct_data":   [p for _a, p in pairs],
+        "chart_acct_ids":    [a["id"] for a, _p in pairs],
+    }
 
-    _acct_pairs = [(a, pts_map.get(a["id"], 0)) for a in all_accts_in_scope]
-    _acct_pairs.sort(key=lambda t: (-t[1], (t[0]["name"] or "").lower()))
-    chart_acct_labels = [(a["name"] or a["code"] or "—") for a, _ in _acct_pairs]
-    chart_acct_data   = [p for _, p in _acct_pairs]
-    chart_acct_ids    = [a["id"] for a, _ in _acct_pairs]
 
-    # ── Daily heatmap — respects account/product/contract filters but applies
-    # smart date logic:
-    #   · no date filter          → last 365 days (long context)
-    #   · filter >= 28 days       → the filter range itself
-    #   · filter < 28 days        → expand to the enclosing month(s) so a
-    #                                single-day or single-week filter still
-    #                                shows context around it, not an empty strip.
+def _section_heat(s):
+    """
+    Daily heatmap + Points Awarded (cumulative). Smart date window:
+      · no date filter    → last 365 days
+      · filter >= 28 days → the filter range itself
+      · filter < 28 days  → the enclosing month(s), so a single-day or
+                            single-week filter still shows context.
+    """
     import calendar as _cal
+    from datetime import timedelta
+    from django.db.models import Sum, F, ExpressionWrapper, FloatField
+
+    accepted_qs, filt_ctx = s.accepted, s.filt
+    date_from, date_to = s.date_from, s.date_to
     if date_from and date_to:
-        span_days = (date_to - date_from).days + 1
-        if span_days >= 28:
-            heatmap_start = date_from
-            heatmap_end   = date_to
+        if (date_to - date_from).days + 1 >= 28:
+            heatmap_start, heatmap_end = date_from, date_to
         else:
             heatmap_start = date_from.replace(day=1)
-            last_day = _cal.monthrange(date_to.year, date_to.month)[1]
-            heatmap_end = date_to.replace(day=last_day)
+            heatmap_end = date_to.replace(day=_cal.monthrange(date_to.year, date_to.month)[1])
     else:
-        heatmap_end  = heat_now.date()
+        heatmap_end = s.shifted_now.date()
         heatmap_start = heatmap_end - timedelta(days=364)
 
-    hm_qs = (accepted_qs
-             .filter(sale_datetime__gte=_day_start(heatmap_start),
-                     sale_datetime__lt=_day_start(heatmap_end + timedelta(days=1)))
-             .annotate(day=TruncDay("sale_datetime"))
-             .values("day").annotate(pts=Sum("pts")))
+    window_qs = accepted_qs.filter(sale_datetime__gte=_day_start(heatmap_start),
+                                   sale_datetime__lt=_day_start(heatmap_end + timedelta(days=1)))
+    by_day = {k: int(v["sum"]) for k, v in _local_buckets(window_qs, "day", sum_field="pts").items()}
+    heatmap_data = [[k, v] for k, v in sorted(by_day.items())]
 
-    # Time-nav flags for the heatmap / Points-Awarded group.
     heat_has_prev = accepted_qs.filter(sale_datetime__lt=_day_start(heatmap_start)).exists()
-    heat_has_next = (time_offset < 0) and \
+    heat_has_next = (s.time_offset < 0) and \
         accepted_qs.filter(sale_datetime__gte=_day_start(heatmap_end + timedelta(days=1))).exists()
-    heatmap_data = [[r["day"].strftime("%Y-%m-%d"), int(r["pts"] or 0)] for r in hm_qs]
-    heatmap_range = [heatmap_start.strftime("%Y-%m-%d"), heatmap_end.strftime("%Y-%m-%d")]
 
-    # Human-readable scope label used by the heatmap / Points-Awarded cards.
-    # When the window matches exactly one calendar month, show just that month;
-    # otherwise show the full ISO range.
+    # Exactly one calendar month → "YYYY-MM" (client formats it); else the
+    # client falls back to "from → to" built from heatmap_range.
     if (heatmap_start.day == 1
             and heatmap_end.day == _cal.monthrange(heatmap_end.year, heatmap_end.month)[1]
             and heatmap_start.year == heatmap_end.year
             and heatmap_start.month == heatmap_end.month):
-        # Single calendar month → just "YYYY-MM" (the client formats it readably)
         heatmap_scope_label = heatmap_start.strftime("%Y-%m")
     else:
-        heatmap_scope_label = ""  # client falls back to "from → to" from heatmap_range
+        heatmap_scope_label = ""
 
-    # Points-Awarded cumulative — shares the heatmap's smart date scope and
-    # daily resolution. Reads the same hm_qs result to avoid a second query.
-    _by_day = {r["day"].strftime("%Y-%m-%d"): int(r["pts"] or 0) for r in hm_qs}
-
-    # Pre-filter baseline: cumulative points earned by the same account /
-    # contract / product scope before the heatmap window begins. Shown as
-    # the starting value of the Points-Awarded line, so when the filter
-    # lands on an empty range the chart still carries the historical total.
-    _baseline_qs = Sale.objects.filter(
+    # Points Awarded starts from the points already earned (same account /
+    # contract / product / city scope) before the window, so an empty window
+    # still shows the historical total.
+    baseline_qs = Sale.objects.filter(
         status=Sale.STATUS_ACCEPTED,
         product_ppv__isnull=False,
         sale_datetime__lt=_day_start(heatmap_start),
@@ -3224,88 +3252,142 @@ def _compute_analytics(request):
         output_field=FloatField(),
     ))
     if filt_ctx["f_account"]:
-        _baseline_qs = _baseline_qs.filter(contract_product__contract__account_id=int(filt_ctx["f_account"]))
+        baseline_qs = baseline_qs.filter(contract_product__contract__account_id=int(filt_ctx["f_account"]))
     if filt_ctx["f_contract"]:
-        _baseline_qs = _baseline_qs.filter(contract_product__contract_id=int(filt_ctx["f_contract"]))
+        baseline_qs = baseline_qs.filter(contract_product__contract_id=int(filt_ctx["f_contract"]))
     if filt_ctx["f_city"]:
-        _baseline_qs = _baseline_qs.filter(_city_q(filt_ctx["f_city"],
-                                                   "contract_product__contract__account__"))
+        baseline_qs = baseline_qs.filter(_city_q(filt_ctx["f_city"], "contract_product__contract__account__"))
     if filt_ctx["f_product"]:
         _pq = filt_ctx["f_product"]
-        _baseline_qs = _baseline_qs.filter(
+        baseline_qs = baseline_qs.filter(
             Q(contract_product__product__designation__icontains=_pq)
             | Q(contract_product__product__code__icontains=_pq)
         )
-    awarded_baseline = int(round(_baseline_qs.aggregate(t=Sum("_bpts"))["t"] or 0))
+    cum = int(round(baseline_qs.aggregate(t=Sum("_bpts"))["t"] or 0))
 
-    awarded_lbls, awarded_vals = [], []
-    _cum, _d = awarded_baseline, heatmap_start
-    while _d <= heatmap_end:
-        key = _d.strftime("%Y-%m-%d")
-        _cum += _by_day.get(key, 0)
+    awarded_lbls, awarded_vals, d = [], [], heatmap_start
+    while d <= heatmap_end:
+        key = d.strftime("%Y-%m-%d")
+        cum += by_day.get(key, 0)
         awarded_lbls.append(key)
-        awarded_vals.append(_cum)
-        _d = _d + timedelta(days=1)
-
-    breakdown_ctx = _analytics_breakdown(request, scope_qs, sort_mode)
-    bd_group = breakdown_ctx["breakdown_group"]
-
-    from urllib.parse import urlencode
-    export_params = {k.replace("f_", ""): v for k, v in filt_ctx.items()
-                     if v and k not in ("f_sort", "f_active_only")}
-    # f_active_only defaults to True → only encode when explicitly off.
-    if filt_ctx.get("f_active_only") is False:
-        export_params["active_only"] = "0"
-    export_params["group"] = bd_group
-    if time_offset:
-        export_params["time_offset"] = str(time_offset)
-    export_url = f"?{urlencode(export_params, doseq=True)}" if export_params else ""
+        awarded_vals.append(cum)
+        d += timedelta(days=1)
 
     return {
-        **filt_ctx,
-        # KPIs
-        "kpi_total_points":    total_points,
-        "kpi_daily_avg":       daily_avg_points,
-        "kpi_avg_days":        avg_days,
-        "kpi_total_products":  total_products,
-        "kpi_total_accounts":  total_accounts,
-        "kpi_pending_points":  pending_points,
-        "kpi_prev":            kpi_prev,
-        # Charts
-        "chart_timeline_lbls":  timeline_lbls,
-        "chart_timeline_keys":  timeline_keys,
-        "chart_timeline_pts":   chart_timeline_pts,
-        "chart_timeline_prods": chart_timeline_prods,
-        "chart_cumulative":     cumulative_pts,
-        "chart_granularity":    granularity,
-        "chart_submissions":    chart_submissions,
-        # Points-Awarded chart (own scope: matches heatmap window)
-        "awarded_lbls":         awarded_lbls,
-        "awarded_vals":         awarded_vals,
-        "chart_top_products":  top_products_sets,
-        "chart_acct_labels":   chart_acct_labels,
-        "chart_acct_data":     chart_acct_data,
-        "chart_acct_ids":      chart_acct_ids,
         "heatmap_data":        heatmap_data,
-        "heatmap_range":       heatmap_range,
+        "heatmap_range":       [heatmap_start.strftime("%Y-%m-%d"), heatmap_end.strftime("%Y-%m-%d")],
         "heatmap_scope_label": heatmap_scope_label,
-        # Global time-nav state. The window-label strings are rendered
-        # client-side via the ISO keys/ranges to keep locale handling there.
-        # Both groups' has_prev/next are exposed so the UI can colour each
-        # arrow independently (they can differ slightly due to the heatmap's
-        # 365-day window vs the month chart's 12-month window).
-        "time_offset":         time_offset,
-        "month_has_prev":      month_has_prev,
-        "month_has_next":      month_has_next,
         "heat_has_prev":       heat_has_prev,
         "heat_has_next":       heat_has_next,
-        "month_window_from":   timeline_keys[0] if timeline_keys else "",
-        "month_window_to":     timeline_keys[-1] if timeline_keys else "",
-        # Breakdown + pagination
-        **breakdown_ctx,
-        "product_metric":      product_metric,
-        "export_qs":           export_url,
+        "awarded_lbls":        awarded_lbls,
+        "awarded_vals":        awarded_vals,
     }
+
+
+# Order matters only for the full (no ?section=) response; the page requests
+# each section separately so every card can render as soon as its data lands.
+_ANALYTICS_SECTIONS = {
+    "kpis":     _section_kpis,
+    "heat":     _section_heat,
+    "timeline": _section_timeline,
+    "products": _section_products,
+    "accounts": _section_accounts,
+}
+
+_ANALYTICS_CACHE_TTL = 600          # seconds; the fingerprint invalidates earlier
+_ANALYTICS_FP_TTL = 15              # how long one fingerprint read is reused
+
+
+def _analytics_fingerprint():
+    """
+    Cheap "has anything that feeds the dashboard changed?" token. New or
+    deleted sales move count / max id; accept, reject and auto-review all
+    stamp reviewed_at; account / contract / product edits bump modified_at;
+    contract-product links move count / max id. Re-read at most every
+    _ANALYTICS_FP_TTL seconds, so a change shows up within that delay.
+    """
+    import hashlib
+    from django.core.cache import cache
+    from django.db.models import Count, Max
+
+    fp = cache.get("anl:fp")
+    if fp is None:
+        parts = (
+            Sale.objects.aggregate(n=Count("pk"), mx=Max("pk"), rv=Max("reviewed_at")),
+            Account.objects.aggregate(m=Max("modified_at")),
+            Contract.objects.aggregate(m=Max("modified_at")),
+            Product.objects.aggregate(m=Max("modified_at")),
+            Contract_Product.objects.aggregate(n=Count("pk"), mx=Max("pk")),
+        )
+        fp = hashlib.md5(repr(parts).encode()).hexdigest()
+        cache.set("anl:fp", fp, _ANALYTICS_FP_TTL)
+    return fp
+
+
+def _analytics_cached(kind, s, compute, extra=()):
+    """Return compute() for this filter scope, cached until the data changes."""
+    import hashlib
+    from django.core.cache import cache
+    from django.utils import translation
+
+    f = s.filt
+    parts = (
+        kind, _analytics_fingerprint(), timezone.localdate(s.now).isoformat(),
+        translation.get_language() or "",
+        f["f_date_from"], f["f_date_to"], f["f_product"], f["f_account"], f["f_contract"],
+        "|".join(sorted(c.lower() for c in f["f_city"])), str(f["f_active_only"]), f["f_sort"],
+        str(s.time_offset), *[str(x) for x in extra],
+    )
+    key = "anl:" + hashlib.md5("\x1f".join(parts).encode()).hexdigest()
+    value = cache.get(key)
+    if value is None:
+        value = compute()
+        cache.set(key, value, _ANALYTICS_CACHE_TTL)
+    return value
+
+
+def _analytics_common(s):
+    """Small, always-fresh part of every analytics payload (filters + export link)."""
+    from urllib.parse import urlencode
+
+    bd_group = _breakdown_params(s.request)[0]
+    export_params = {k.replace("f_", ""): v for k, v in s.filt.items()
+                     if v and k not in ("f_sort", "f_active_only")}
+    # f_active_only defaults to True → only encode when explicitly off.
+    if s.filt.get("f_active_only") is False:
+        export_params["active_only"] = "0"
+    export_params["group"] = bd_group
+    if s.time_offset:
+        export_params["time_offset"] = str(s.time_offset)
+    return {
+        **s.filt,
+        "time_offset":    s.time_offset,
+        "product_metric": s.product_metric,
+        "export_qs":      f"?{urlencode(export_params, doseq=True)}" if export_params else "",
+    }
+
+
+def _cached_breakdown(s):
+    params = _breakdown_params(s.request)
+    return _analytics_cached("table", s, lambda: _analytics_breakdown(s.request, s.accepted, s.filt["f_sort"]),
+                             extra=params)
+
+
+def _compute_analytics(request, sections=None):
+    """
+    Dashboard payload. `sections=None` returns everything (KPIs, every chart
+    and the current table page); a list returns only those sections — the
+    page loads them one by one so each card appears as soon as it is ready.
+    Each section is cached per filter scope until the data changes.
+    """
+    s = _AnalyticsScope(request)
+    out = _analytics_common(s)
+    for name in (sections or _ANALYTICS_SECTIONS):
+        fn = _ANALYTICS_SECTIONS[name]
+        out.update(_analytics_cached(name, s, lambda fn=fn: fn(s)))
+    if sections is None:
+        out.update(_cached_breakdown(s))
+    return out
 
 
 def _analytics_dropdowns():
@@ -3421,16 +3503,26 @@ def analytics_dashboard(request):
 
 @perm_required("control.view_analytics")
 def analytics_data(request):
-    """JSON endpoint: KPIs, charts and the current table page for the filters."""
-    return JsonResponse(_compute_analytics(request))
+    """
+    JSON: dashboard data for the current filters. Without ?section= it
+    returns everything; ?section=kpis|heat|timeline|products|accounts
+    (comma-separated allowed) returns only those parts.
+    """
+    raw = (request.GET.get("section") or "").strip()
+    sections = None
+    if raw:
+        sections = [x.strip() for x in raw.split(",") if x.strip()]
+        unknown = [x for x in sections if x not in _ANALYTICS_SECTIONS]
+        if unknown:
+            return JsonResponse({"error": f"Unknown section: {', '.join(unknown)}",
+                                 "sections": list(_ANALYTICS_SECTIONS)}, status=400)
+    return JsonResponse(_compute_analytics(request, sections))
 
 
 @perm_required("control.view_analytics")
 def analytics_breakdown(request):
     """JSON: one page of the breakdown table only (pagination, search, mode switch)."""
-    qs, filt_ctx = _analytics_filters(request)
-    scope_qs = qs.filter(status=Sale.STATUS_ACCEPTED)
-    return JsonResponse(_analytics_breakdown(request, scope_qs, filt_ctx["f_sort"]))
+    return JsonResponse(_cached_breakdown(_AnalyticsScope(request)))
 
 
 # Export columns per breakdown mode: (row-dict key, header). Header names are
