@@ -250,6 +250,22 @@ class AnalyticsBreakdownEndpointTests(AnalyticsBaseFixture):
         self.assertEqual(row["total_qty"], 11)    # 2 + 5 + 4
         self.assertEqual(row["total_pts"], 110)   # 20 + 50 + 40
 
+    def test_grouped_pages_are_disjoint_when_points_tie(self):
+        # 12 products with identical points: without a unique sort key the
+        # LIMIT/OFFSET pages could repeat or skip rows.
+        now = timezone.now()
+        for i in range(12):
+            p = Product.objects.create(code=f"TIE-{i:02d}", designation=f"Tie {i:02d}",
+                                       status=STATUS_ACTIVE, ppv=Decimal("10.00"))
+            cp = Contract_Product.objects.create(contract=self.contract, product=p,
+                                                 external_designation=f"TIEX{i:02d}")
+            _mk_sale(cp, now - timedelta(days=2, minutes=i), qty=1)
+        p1 = self._get("?page_size=10&page=1")["breakdown"]
+        p2 = self._get("?page_size=10&page=2")["breakdown"]
+        codes = [r["product_code"] for r in p1 + p2]
+        self.assertEqual(len(codes), 13)
+        self.assertEqual(len(set(codes)), 13)
+
     def test_search_filters_in_database(self):
         self.assertEqual(self._get("?group=none&tbl_q=analytics")["breakdown_total"], 3)
         self.assertEqual(self._get("?group=none&tbl_q=no-such-thing")["breakdown_total"], 0)
@@ -290,8 +306,13 @@ class AnalyticsCityFilterTests(AnalyticsBaseFixture):
         self.assertEqual(self._points("?city=rabat"), 100)
 
     def test_several_cities_are_combined(self):
-        self.assertEqual(self._points("?city=casablanca,Rabat"), 210)
+        self.assertEqual(self._points("?city=casablanca&city=Rabat"), 210)
         self.assertEqual(self._points(""), 210)
+
+    def test_city_name_with_comma_is_not_split(self):
+        Account.objects.filter(pk=self.account.pk).update(city="Casablanca, Maarif")
+        self.assertEqual(self._points("?city=Casablanca%2C%20Maarif"), 110)
+        self.assertEqual(self._points("?city=Casablanca"), 0)
 
     def test_unknown_city_matches_nothing(self):
         self.assertEqual(self._points("?city=Nowhere"), 0)
