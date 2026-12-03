@@ -1,0 +1,2961 @@
+{% extends "control/base.html" %}
+{% load i18n l10n %}
+
+{% block page_title %}{% trans "Points" %}{% endblock %}
+{% block page_breadcrumb %}{% trans "Points" %}{% endblock %}
+{% block nav_analytics %}active{% endblock %}
+
+{% block content %}
+
+<style>
+    .anl-filter-bar {
+        background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 10px;
+        padding: 10px 12px; margin-bottom: 14px;
+        display: flex; flex-direction: column; gap: 8px;
+    }
+    .anl-filter-row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+    .anl-row-top    { justify-content: space-between; }
+    .anl-row-scope  { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    /* Export dropdown on the breakdown table */
+    .anl-export-wrap { position: relative; }
+    .anl-export-wrap #exportBtn { display: inline-flex; align-items: center; gap: 4px; }
+    .anl-export-menu {
+        position: absolute; right: 0; top: calc(100% + 4px); z-index: 60; min-width: 170px;
+        background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 10px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.35); padding: 4px; display: none;
+    }
+    .anl-export-menu.open { display: block; }
+    .anl-export-menu a {
+        display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px;
+        color: var(--text-primary); text-decoration: none; font-size: 0.84rem;
+    }
+    .anl-export-menu a:hover { background: var(--sidebar-hover); }
+    .anl-export-menu a .material-icons-round { font-size: 16px; color: var(--accent); }
+    .anl-export-menu a small { margin-left: auto; color: var(--text-secondary); }
+    /* Multi-select (City): checkbox rows, list stays open while picking */
+    .anl-multi-opt { display: flex; align-items: center; gap: 8px; }
+    .anl-check {
+        width: 15px; height: 15px; flex-shrink: 0; border-radius: 4px;
+        border: 1.5px solid var(--text-secondary); display: inline-flex;
+        align-items: center; justify-content: center;
+    }
+    .anl-multi-opt.selected .anl-check { background: var(--accent); border-color: var(--accent); }
+    .anl-multi-opt.selected .anl-check::after { content: '✓'; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
+    .anl-multi-opt.selected { background: transparent; color: var(--text-primary); }
+    @media (max-width: 1000px) {
+        .anl-row-scope { grid-template-columns: 1fr 1fr; }
+    }
+    .anl-fld { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .anl-fld label, .anl-fld .anl-fld-label {
+        font-size: 0.68rem; color: var(--text-secondary); font-weight: 600;
+        letter-spacing: 0.3px; text-transform: uppercase;
+    }
+    .anl-fld > input, .anl-fld > select {
+        padding: 6px 10px; border: 1px solid var(--card-border); border-radius: 8px;
+        background: var(--content-bg); color: var(--text-primary); font-size: 0.82rem;
+        font-family: 'Inter', sans-serif; min-width: 0; width: 100%;
+    }
+    .anl-fld > input:focus, .anl-fld > select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(27,103,155,0.15); }
+    .anl-quick-row { display: flex; flex-wrap: wrap; gap: 5px; }
+
+    /* Searchable combobox */
+    .anl-combo { position: relative; }
+    .anl-combo-input {
+        padding: 6px 28px 6px 32px; border: 1px solid var(--card-border); border-radius: 8px;
+        background: var(--content-bg); color: var(--text-primary); font-size: 0.82rem;
+        font-family: 'Inter', sans-serif; width: 100%;
+        background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><circle cx='11' cy='11' r='7'/><path d='m21 21-4.3-4.3'/></svg>");
+        background-repeat: no-repeat; background-position: 10px center;
+    }
+    .anl-combo-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(27,103,155,0.15); }
+    .anl-combo-input.selected { font-weight: 600; }
+    .anl-combo-clear {
+        position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+        cursor: pointer; color: var(--text-secondary); font-size: 16px; line-height: 1;
+        padding: 2px 4px; border-radius: 4px; display: none;
+    }
+    .anl-combo-clear:hover { background: var(--card-border); color: var(--text-primary); }
+    .anl-combo.has-value .anl-combo-clear { display: inline; }
+    .anl-combo-list {
+        position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 50;
+        background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 10px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.35); max-height: 280px; overflow-y: auto;
+        padding: 4px; display: none;
+    }
+    .anl-combo-list.open { display: block; }
+    .anl-combo-opt {
+        padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 0.84rem;
+    }
+    .anl-combo-opt:hover, .anl-combo-opt.active { background: var(--sidebar-hover); }
+    .anl-combo-opt.selected { background: rgba(27,103,155,0.15); color: var(--accent); }
+    .anl-combo-opt.hidden { display: none; }
+
+    .anl-badge-active {
+        padding: 1px 7px; border-radius: 999px; background: rgba(34,197,94,0.18);
+        color: #22c55e; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.2px;
+    }
+    .anl-badge-inactive {
+        padding: 1px 7px; border-radius: 999px; background: rgba(148,163,184,0.18);
+        color: var(--text-secondary); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.2px;
+    }
+
+    /* Chart context subtitle under each card title — one line per filter */
+    .anl-ctx-sub {
+        font-size: 0.72rem; color: var(--text-secondary); margin-top: 2px;
+        display: flex; flex-direction: column; gap: 1px;
+    }
+    .anl-ctx-sub .row { display: flex; gap: 6px; align-items: baseline; }
+    .anl-ctx-sub .lbl { color: var(--text-secondary); opacity: 0.75; min-width: 56px; }
+    .anl-ctx-sub .val { color: var(--text-primary); font-weight: 500; }
+    .anl-quick-btn {
+        padding: 3px 10px; border-radius: 999px; border: 1px solid var(--card-border);
+        background: transparent; color: var(--text-secondary); font-size: 0.72rem;
+        font-family: 'Inter', sans-serif; cursor: pointer;
+    }
+    .anl-quick-btn:hover { background: var(--sidebar-hover); color: var(--text-primary); }
+    .anl-quick-btn.active { background: var(--accent); color: white; border-color: var(--accent); }
+    .anl-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .anl-btn-ghost {
+        padding: 6px 10px; border-radius: 8px; border: 1px solid var(--card-border);
+        background: transparent; color: var(--text-secondary); font-size: 0.78rem;
+        cursor: pointer; text-decoration: none; font-family: 'Inter', sans-serif;
+        display: inline-flex; align-items: center; gap: 4px;
+    }
+    .anl-btn-ghost:hover { background: var(--sidebar-hover); color: var(--text-primary); }
+
+    /* Colored action buttons for the filter bar */
+    .anl-btn-reset {
+        padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(239,68,68,0.4);
+        background: rgba(239,68,68,0.1); color: #ef4444; font-size: 0.78rem;
+        cursor: pointer; text-decoration: none; font-family: 'Inter', sans-serif;
+        font-weight: 600; display: inline-flex; align-items: center; gap: 4px;
+    }
+    .anl-btn-reset:hover { background: rgba(239,68,68,0.2); color: #f87171; }
+    .anl-btn-save {
+        padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(34,197,94,0.4);
+        background: rgba(34,197,94,0.1); color: #22c55e; font-size: 0.78rem;
+        cursor: pointer; font-family: 'Inter', sans-serif; font-weight: 600;
+        display: inline-flex; align-items: center; gap: 4px;
+    }
+    .anl-btn-save:hover { background: rgba(34,197,94,0.2); color: #4ade80; }
+    /* Preset dropdown (custom panel, not a native <select>) */
+    .anl-preset-wrap { position: relative; }
+    .anl-preset-btn {
+        padding: 6px 12px 6px 10px; border-radius: 8px; border: 1px solid rgba(27,103,155,0.4);
+        background: rgba(27,103,155,0.12); color: var(--accent); font-size: 0.78rem;
+        font-weight: 600; font-family: 'Inter', sans-serif; cursor: pointer;
+        display: inline-flex; align-items: center; gap: 6px;
+    }
+    .anl-preset-btn:hover { background: rgba(27,103,155,0.2); }
+    .anl-preset-panel {
+        position: absolute; top: calc(100% + 4px); left: 0;
+        min-width: 240px; max-width: 360px; z-index: 50;
+        background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 10px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.35); padding: 4px; display: none;
+        max-height: 320px; overflow-y: auto;
+    }
+    .anl-preset-panel.open { display: block; }
+    .anl-preset-row {
+        display: flex; align-items: center; gap: 6px;
+        padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 0.84rem;
+    }
+    .anl-preset-row:hover { background: var(--sidebar-hover); }
+    .anl-preset-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .anl-preset-row-del {
+        padding: 3px 6px; border-radius: 4px; border: none; background: transparent;
+        color: var(--text-secondary); cursor: pointer; opacity: 0.6; font-size: 15px;
+    }
+    .anl-preset-row-del:hover { background: rgba(239,68,68,0.15); color: #ef4444; opacity: 1; }
+    .anl-preset-empty {
+        padding: 14px; text-align: center; color: var(--text-secondary); font-size: 0.82rem;
+    }
+    .anl-toggle { display: inline-flex; border: 1px solid var(--card-border); border-radius: 6px; overflow: hidden; }
+    .anl-toggle button {
+        padding: 6px 12px; border: none; background: transparent;
+        color: var(--text-secondary); font-size: 0.78rem; cursor: pointer; font-family: 'Inter', sans-serif;
+    }
+    .anl-toggle button.active { background: var(--accent); color: white; font-weight: 600; }
+
+    /* Chips row */
+    .anl-chips-bar {
+        display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+        margin-bottom: 14px; min-height: 32px;
+        justify-content: space-between;
+    }
+    .anl-chips-left  { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1; min-width: 0; }
+    .anl-chips-right { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .anl-chip {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 4px 10px; border-radius: 999px;
+        background: rgba(27,103,155,0.15); color: var(--accent);
+        font-size: 0.76rem; font-weight: 600;
+    }
+    .anl-chip-x { cursor: pointer; opacity: 0.7; }
+    .anl-chip-x:hover { opacity: 1; }
+    .anl-chip-clear {
+        padding: 4px 12px; border-radius: 999px; border: 1px solid rgba(239,68,68,0.5);
+        background: rgba(239,68,68,0.12); color: #ef4444; font-size: 0.74rem;
+        cursor: pointer; font-family: 'Inter', sans-serif; font-weight: 600;
+        display: inline-flex; align-items: center; gap: 4px;
+    }
+    .anl-chip-clear:hover { background: rgba(239,68,68,0.22); color: #f87171; }
+
+    .anl-pending-sub {
+        display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+        background: rgba(245,158,11,0.15); color: #f59e0b; font-size: 0.68rem; font-weight: 700;
+    }
+
+    .anl-tbl { width: 100%; border-collapse: collapse; }
+    .anl-tbl th, .anl-tbl td { padding: 10px 12px; border-bottom: 1px solid var(--card-border); font-size: 0.86rem; }
+    .anl-tbl th {
+        text-align: left; color: var(--text-secondary); font-weight: 600;
+        font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.3px;
+        position: sticky; top: 0; background: var(--card-bg); z-index: 1;
+    }
+    .anl-tbl th.sortable { cursor: pointer; user-select: none; }
+    .anl-tbl th.sortable:hover { color: var(--text-primary); }
+    .anl-tbl th.sorted { color: var(--accent); }
+    .anl-tbl td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .anl-tbl tbody tr:hover { background: var(--sidebar-hover); }
+    .anl-help {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 14px; height: 14px; border-radius: 50%;
+        background: var(--card-border); color: var(--text-secondary);
+        font-size: 10px; font-weight: 700; cursor: help; vertical-align: 1px; margin-left: 4px;
+    }
+    .anl-help:hover { background: var(--accent); color: white; }
+    .anl-prod-link { color: var(--accent); cursor: pointer; }
+    .anl-prod-link:hover { text-decoration: underline; }
+    .anl-pts { color: #22c55e; font-weight: 700; }
+
+    /* Breakdown-table row-count pill + mode toggle */
+    .anl-row-pill {
+        display: inline-flex; align-items: center; justify-content: center;
+        min-width: 24px; height: 20px; padding: 0 7px; border-radius: 10px;
+        background: var(--accent); color: #fff;
+        font-size: 0.72rem; font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+    .anl-mode-toggle {
+        display: inline-flex; border: 1px solid var(--card-border); border-radius: 6px;
+        background: var(--content-bg); overflow: hidden;
+    }
+    .anl-mode-btn {
+        padding: 5px 10px; border: 0; background: transparent;
+        color: var(--text-secondary); font-size: 0.78rem; cursor: pointer;
+        display: inline-flex; align-items: center; gap: 4px;
+    }
+    .anl-mode-btn + .anl-mode-btn { border-left: 1px solid var(--card-border); }
+    .anl-mode-btn:hover { color: var(--text-primary); background: var(--sidebar-hover); }
+    .anl-mode-btn.active {
+        background: var(--accent); color: #fff; font-weight: 600;
+    }
+
+    /* Active/All toggle beside the Contract label */
+    .anl-ao-toggle {
+        display: inline-flex; border: 1px solid var(--card-border); border-radius: 999px;
+        background: var(--content-bg); overflow: hidden;
+    }
+    .anl-ao-btn {
+        padding: 2px 10px; border: 0; background: transparent;
+        color: var(--text-secondary); font-size: 0.70rem; cursor: pointer;
+        line-height: 1.6;
+    }
+    .anl-ao-btn + .anl-ao-btn { border-left: 1px solid var(--card-border); }
+    .anl-ao-btn:hover { color: var(--text-primary); }
+    .anl-ao-btn.active {
+        background: var(--accent); color: #fff; font-weight: 600;
+    }
+    /* Contract combo visually/interactively locked while Active-only is on */
+    .anl-combo.locked { opacity: 0.55; pointer-events: none; }
+    .anl-combo.locked .anl-combo-input { cursor: not-allowed; }
+
+    /* Compact icon-only ghost button (drill chrome: Home + Up) */
+    .anl-icon-btn {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 28px; height: 28px; padding: 0;
+    }
+
+    /* Per-chart time navigation (hidden until renderTimeNav decides to show) */
+    .anl-time-nav {
+        display: none; align-items: center; gap: 2px;
+        font-size: 0.72rem; color: var(--text-secondary);
+    }
+    .anl-time-nav.visible { display: inline-flex; }
+    .anl-tn-arrow {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 22px; height: 22px; padding: 0;
+        background: transparent; border: 1px solid var(--card-border);
+        color: var(--text-secondary); border-radius: 4px; cursor: pointer;
+    }
+    .anl-tn-arrow:hover:not(:disabled) { color: var(--text-primary); border-color: var(--text-secondary); }
+    .anl-tn-arrow:disabled { opacity: 0.3; cursor: default; }
+    .anl-tn-arrow.has-data { color: #22c55e; border-color: rgba(34,197,94,0.4); }
+    .anl-tn-arrow.has-data:hover { background: rgba(34,197,94,0.08); }
+    .anl-tn-label {
+        padding: 0 6px; font-variant-numeric: tabular-nums;
+        min-width: 100px; text-align: center;
+    }
+
+    /* Breakdown card head: on narrow screens the mode toggle + search
+       should wrap below the title row instead of squeezing into one line. */
+    @media (max-width: 640px) {
+        #breakdownCard .chart-head { gap: 8px; }
+        #breakdownCard .chart-head > div:last-child {
+            width: 100%; justify-content: space-between;
+        }
+        #breakdownCard .anl-tbl-search {
+            flex: 1 1 auto; min-width: 0; width: auto !important;
+        }
+        /* Pagination controls stack their info on top of the buttons */
+        #breakdownCard #pgInfo { width: 100%; text-align: center; }
+    }
+    .anl-code-chip {
+        font-family: monospace; font-size: 0.76rem; color: var(--text-secondary);
+        background: var(--content-bg); padding: 2px 6px; border-radius: 4px;
+    }
+    /* Belt-and-suspenders: nothing on this page should push the viewport wider */
+    .card { max-width: 100%; overflow: hidden; min-width: 0; }
+    .grid-2 { min-width: 0; }
+    .grid-2 > * { min-width: 0; }
+    #awardedChart, #heatmapChart, #monthlyChart, #productsChart,
+    #accountsChart, #submitChart { max-width: 100%; min-width: 0; }
+    #kpiSection > .stat-card { min-width: 0; overflow: hidden; }
+    #kpiSection .stat-value { min-width: 0; word-break: break-word; }
+    .anl-chips-bar { max-width: 100%; min-width: 0; }
+    .anl-chips-left { min-width: 0; overflow: hidden; }
+    /* Hard stop: clip any residual overflow on this page's content frame. */
+    body { overflow-x: hidden; }
+    .anl-scope-note {
+        display: inline-flex; align-items: center; gap: 4px;
+        padding: 2px 8px; border-radius: 999px;
+        background: rgba(27,103,155,0.12); color: var(--accent);
+        font-size: 0.72rem; font-weight: 600; margin-left: 6px;
+    }
+
+    .anl-stale { opacity: 0.55; pointer-events: none; transition: opacity .15s ease; }
+
+    /* ── Loading states (skeleton shimmer + per-card spinner) ───────────── */
+    :root { --anl-skel-a: rgba(148,163,184,0.10); --anl-skel-b: rgba(148,163,184,0.24); }
+    html[data-theme="light"] { --anl-skel-a: rgba(15,23,42,0.06); --anl-skel-b: rgba(15,23,42,0.13); }
+    @keyframes anlShimmer { from { background-position: -600px 0; } to { background-position: 600px 0; } }
+    .anl-skel {
+        display: inline-block; height: 0.9em; width: 100%; border-radius: 6px; vertical-align: middle;
+        background: linear-gradient(90deg, var(--anl-skel-a) 25%, var(--anl-skel-b) 37%, var(--anl-skel-a) 63%);
+        background-size: 1200px 100%; animation: anlShimmer 1.4s linear infinite;
+    }
+    /* KPI numbers turn into shimmer bars while their values load */
+    #kpiSection.anl-loading .stat-value,
+    #kpiSection.anl-loading #kpiAvgDays {
+        display: inline-block; color: transparent !important; border-radius: 6px; min-width: 110px;
+        background: linear-gradient(90deg, var(--anl-skel-a) 25%, var(--anl-skel-b) 37%, var(--anl-skel-a) 63%);
+        background-size: 1200px 100%; animation: anlShimmer 1.4s linear infinite;
+    }
+    #kpiSection.anl-loading #kpiAvgDays { min-width: 32px; }
+    #kpiSection.anl-loading #kpiPending { visibility: hidden; }
+    /* Chart cards + table: shimmer layer over the content, spinner on top.
+       Existing content stays visible underneath during refreshes. */
+    .card.anl-loading, .anl-tbl-wrap.anl-loading { position: relative; pointer-events: none; }
+    .card.anl-loading::after, .anl-tbl-wrap.anl-loading::after {
+        content: ''; position: absolute; inset: 64px 14px 14px; border-radius: 10px; z-index: 2;
+        background: linear-gradient(90deg, var(--anl-skel-a) 25%, var(--anl-skel-b) 37%, var(--anl-skel-a) 63%);
+        background-size: 1200px 100%; animation: anlShimmer 1.4s linear infinite;
+    }
+    .anl-tbl-wrap.anl-loading::after { inset: 0; }
+    .card.anl-loading::before, .anl-tbl-wrap.anl-loading::before {
+        content: ''; position: absolute; left: 50%; top: calc(50% + 24px); z-index: 3;
+        width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%;
+        border: 3px solid var(--card-border); border-top-color: var(--accent);
+        animation: anlspin 0.7s linear infinite;
+    }
+    .anl-tbl-wrap.anl-loading::before { top: 50%; }
+    .anl-tbl-wrap { min-height: 120px; }
+    .anl-skel-row td { padding-top: 14px !important; padding-bottom: 14px !important; }
+    #rowCountPill.anl-loading-pill { color: transparent; min-width: 40px;
+        background: linear-gradient(90deg, var(--anl-skel-a) 25%, var(--anl-skel-b) 37%, var(--anl-skel-a) 63%);
+        background-size: 1200px 100%; animation: anlShimmer 1.4s linear infinite; }
+    @media (prefers-reduced-motion: reduce) {
+        .anl-skel, #kpiSection.anl-loading .stat-value, #kpiSection.anl-loading #kpiAvgDays,
+        .card.anl-loading::after, .anl-tbl-wrap.anl-loading::after, #rowCountPill.anl-loading-pill { animation: none; }
+    }
+    .anl-spinner {
+        display: none; width: 14px; height: 14px; border: 2px solid var(--card-border);
+        border-top-color: var(--accent); border-radius: 50%; animation: anlspin 0.7s linear infinite;
+        vertical-align: -2px; margin-left: 6px;
+    }
+    .anl-spinner.on { display: inline-block; }
+    @keyframes anlspin { to { transform: rotate(360deg); } }
+    .anl-pill {
+        display: inline-flex; align-items: center; gap: 4px;
+        padding: 2px 8px; border-radius: 999px;
+        background: rgba(27,103,155,0.15); color: var(--accent);
+        font-size: 0.7rem; font-weight: 600;
+    }
+
+    /* Modal */
+    .anl-modal-backdrop {
+        position: fixed; inset: 0; background: rgba(0,0,0,0.5);
+        display: none; align-items: center; justify-content: center; z-index: 1000;
+    }
+    .anl-modal-backdrop.open { display: flex; }
+    .anl-modal {
+        background: var(--card-bg); border: 1px solid var(--card-border);
+        border-radius: 12px; width: 90%; max-width: 720px; max-height: 85vh;
+        display: flex; flex-direction: column; overflow: hidden;
+    }
+    .anl-modal-header {
+        padding: 16px 20px; border-bottom: 1px solid var(--card-border);
+        display: flex; align-items: center; gap: 10px;
+    }
+    .anl-modal-body { padding: 20px; overflow-y: auto; }
+    .anl-modal-close {
+        margin-left: auto; background: transparent; border: none; cursor: pointer;
+        color: var(--text-secondary); font-size: 24px;
+    }
+    .anl-modal-close:hover { color: var(--text-primary); }
+
+    /* Pagination */
+    .anl-pager { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: 0.84rem; }
+    .anl-pager button {
+        padding: 4px 10px; border: 1px solid var(--card-border); border-radius: 6px;
+        background: transparent; color: var(--text-secondary); cursor: pointer;
+        font-family: 'Inter', sans-serif; font-size: 0.78rem;
+    }
+    .anl-pager button:disabled { opacity: 0.35; cursor: not-allowed; }
+    .anl-pager button:hover:not(:disabled) { background: var(--sidebar-hover); color: var(--text-primary); }
+
+    @media (max-width: 900px) {
+        #kpiSection { grid-template-columns: repeat(2, 1fr) !important; }
+    }
+
+    /* ─── Tablet / narrow desktop (≤ 1100 px) ────────────────────────
+       Chart cards get too cramped side-by-side below this width: titles
+       wrap mid-word, ctx-sub lines stack 4-deep, right-aligned header
+       widgets eat the title's room. Collapse the chart rows to 1 column
+       so each card gets the full viewport width to breathe. */
+    @media (max-width: 1100px) {
+        .grid-2 { grid-template-columns: 1fr !important; }
+    }
+
+    /* ─── Mobile layout (≤ 640 px) ──────────────────────────────────── */
+    @media (max-width: 640px) {
+        .anl-filter-bar  { padding: 10px; gap: 10px; }
+        .anl-filter-row  { gap: 8px; }
+        /* Dates stack above full-width Quick-range */
+        .anl-row-top > div:first-child { width: 100%; }
+        .anl-row-top > div:first-child .anl-fld { flex: 1; }
+        .anl-row-top > div:first-child .anl-fld[style*="flex:1"] { flex-basis: 100%; }
+        /* Quick-range buttons: not useful on a phone where tapping dates is
+           just as fast — hide them to free vertical space. */
+        .anl-row-top > div:first-child .anl-fld:last-child { display: none; }
+        /* Scope row: one column per field */
+        .anl-row-scope { grid-template-columns: 1fr; }
+
+        /* Chips bar stacks: active-filter chips on their own line, Presets/Save/CSV below.
+           Each chip stays on one line (no mid-word wrap) and ellipsizes if too long. */
+        .anl-chips-bar  { flex-direction: column; align-items: stretch; gap: 10px; }
+        .anl-chips-left { width: 100%; }
+        .anl-chip {
+            flex: 0 0 auto; max-width: 100%;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .anl-preset-btn, .anl-btn-save, .anl-btn-ghost { font-size: 0.72rem; padding: 5px 8px; }
+
+        /* KPI cards: 2 cols → compact text */
+        #kpiSection { grid-template-columns: repeat(2, 1fr) !important; gap: 10px; }
+        #kpiSection .stat-value { font-size: 1.1rem; }
+        #kpiSection .stat-label { font-size: 0.7rem; }
+        #kpiSection .stat-sub   { font-size: 0.68rem; }
+
+        /* Chart rows → 1 column stacked */
+        .grid-2 { grid-template-columns: 1fr !important; gap: 14px; }
+
+        /* Shrink chart heights so a card fits on screen without scrolling */
+        #monthlyChart, #productsChart, #accountsChart,
+        #submitChart, #awardedChart { height: 200px !important; }
+        #heatmapChart { height: 160px !important; }
+
+        /* Card titles smaller + context subtitle more compact */
+        .card-title    { font-size: 0.95rem; }
+        .anl-ctx-sub   { font-size: 0.68rem; }
+        .anl-scope-note { font-size: 0.66rem; padding: 1px 6px; }
+
+        /* Save-preset modal: fill width */
+        .anl-modal { width: 92%; }
+    }
+
+    /* ─── Very narrow phones (≤ 400 px) ─────────────────────────────── */
+    @media (max-width: 400px) {
+        #kpiSection { grid-template-columns: 1fr !important; }
+        #kpiSection .stat-card { padding: 12px; }
+    }
+
+    /* Mobile heatmap: hide the vertical colour bar + stretch to full width.
+       The legend is nice-to-have; the calendar cells are the primary value. */
+    @media (max-width: 640px) {
+        #heatmapCard .card { padding: 10px !important; }
+    }
+</style>
+
+<!-- FILTER BAR -->
+<form id="anlForm" onsubmit="return false;">
+<div class="anl-filter-bar">
+
+    <!-- Row 1: dates + quick range ← → presets + reset -->
+    <div class="anl-filter-row anl-row-top">
+        <div style="display:flex; gap:10px; align-items:end; flex-wrap:wrap; flex:1; min-width:0;">
+            <div class="anl-fld" style="width:140px;">
+                <label>{% trans "From" %}</label>
+                <input type="date" name="date_from" value="{{ f_date_from }}" id="fldDateFrom"
+                       max="{{ f_date_to }}" data-fire>
+            </div>
+            <div class="anl-fld" style="width:140px;">
+                <label>{% trans "To" %}</label>
+                <input type="date" name="date_to" value="{{ f_date_to }}" id="fldDateTo"
+                       min="{{ f_date_from }}" data-fire>
+            </div>
+            <div class="anl-fld" style="flex:1; min-width:0;">
+                <label>{% trans "Quick range" %}</label>
+                <div class="anl-quick-row">
+                    <button type="button" class="anl-quick-btn" data-quick="today">{% trans "Today" %}</button>
+                    <button type="button" class="anl-quick-btn" data-quick="month">{% trans "This month" %}</button>
+                    <button type="button" class="anl-quick-btn" data-quick="year">{% trans "This year" %}</button>
+                    <button type="button" class="anl-quick-btn" data-quick="clear">{% trans "Clear" %}</button>
+                </div>
+            </div>
+        </div>
+        <div class="anl-actions">
+            <span class="anl-spinner" id="anlSpinner"></span>
+        </div>
+    </div>
+
+    <!-- Row 2: city → account → contract → product (general → precise) -->
+    <div class="anl-filter-row anl-row-scope">
+
+        <div class="anl-fld">
+            <label>{% trans "City" %}</label>
+            <div class="anl-combo anl-multi" data-multi="city">
+                <input type="text" class="anl-combo-input" id="comboCityInput"
+                       placeholder="{% trans 'All cities' %}" autocomplete="off">
+                <span class="anl-combo-clear" data-multi-clear title="{% trans 'Clear' %}">×</span>
+                <!-- One hidden "city" input per selected city (?city=A&city=B);
+                     #fldCity carries no value, it only signals the change. -->
+                <input type="hidden" id="fldCity" data-fire data-debounce>
+                <span id="cityInputs">{% for c in f_city %}<input type="hidden" name="city" value="{{ c }}">{% endfor %}</span>
+                <div class="anl-combo-list" id="comboCityList">
+                    {% for c in all_cities %}
+                    <div class="anl-combo-opt anl-multi-opt" data-value="{{ c }}" data-search="{{ c|lower }}">
+                        <span class="anl-check"></span><span>{{ c }}</span>
+                    </div>
+                    {% empty %}
+                    <div class="anl-combo-opt" style="color:var(--text-secondary); cursor:default;">{% trans "No cities recorded on accounts" %}</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        <div class="anl-fld">
+            <label>{% trans "Account" %}</label>
+            <div class="anl-combo" data-combo="account">
+                <input type="text" class="anl-combo-input" id="comboAccountInput"
+                       placeholder="{% trans 'All accounts' %}" autocomplete="off">
+                <span class="anl-combo-clear" data-combo-clear="account" title="{% trans 'Clear' %}">×</span>
+                <input type="hidden" name="account" id="fldAccount" value="{{ f_account }}" data-fire>
+                <div class="anl-combo-list" id="comboAccountList">
+                    <div class="anl-combo-opt" data-value="" data-search="all accounts">{% trans "All accounts" %}</div>
+                    {% for a in all_accounts %}
+                    <div class="anl-combo-opt" data-value="{{ a.id }}"
+                         data-city="{{ a.city|default_if_none:''|lower|cut:' ' }}"
+                         data-search="{{ a.name|lower }} {{ a.code|lower }} {{ a.city|default_if_none:''|lower }}"
+                         data-label="{{ a.name|default:a.code }}">
+                        <div style="font-weight:600;">{{ a.name|default:a.code }}</div>
+                        <div style="font-size:0.72rem; color:var(--text-secondary);">
+                            {{ a.code }}{% if a.city %} · {{ a.city }}{% endif %}
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        <div class="anl-fld">
+            <div class="anl-fld-head" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <span class="anl-fld-label">{% trans "Contract" %}</span>
+                <div class="anl-ao-toggle" role="group" aria-label="{% trans 'Contract scope' %}">
+                    <button type="button" class="anl-ao-btn {% if f_active_only %}active{% endif %}"
+                            data-ao="1" aria-pressed="{% if f_active_only %}true{% else %}false{% endif %}">
+                        {% trans "Active" %}
+                    </button>
+                    <button type="button" class="anl-ao-btn {% if not f_active_only %}active{% endif %}"
+                            data-ao="0" aria-pressed="{% if not f_active_only %}true{% else %}false{% endif %}">
+                        {% trans "All" %}
+                    </button>
+                </div>
+                <input type="hidden" id="fldActiveOnly" name="active_only"
+                       value="{% if f_active_only %}1{% else %}0{% endif %}" data-fire>
+            </div>
+            <div class="anl-combo" data-combo="contract">
+                <input type="text" class="anl-combo-input" id="comboContractInput"
+                       placeholder="{% trans 'All contracts' %}" autocomplete="off">
+                <span class="anl-combo-clear" data-combo-clear="contract" title="{% trans 'Clear' %}">×</span>
+                <input type="hidden" name="contract" id="fldContract" value="{{ f_contract }}" data-fire>
+                <div class="anl-combo-list" id="comboContractList">
+                    <div class="anl-combo-opt" data-value="" data-search="all contracts">{% trans "All contracts" %}</div>
+                    {% for c in all_contracts %}
+                    <div class="anl-combo-opt" data-value="{{ c.id }}" data-account="{{ c.account_id }}"
+                         data-city="{{ c.account__city|default_if_none:''|lower|cut:' ' }}"
+                         data-status="{{ c.status }}"
+                         data-search="{{ c.title|lower }} {{ c.account__code|default_if_none:''|lower }}"
+                         data-label="{{ c.title }}">
+                        <div style="display:flex; align-items:center; gap:6px;">
+                            <span style="font-weight:600;">{{ c.title }}</span>
+                            {% if c.status == 'active' %}
+                            <span class="anl-badge-active">{% trans "Active" %}</span>
+                            {% else %}
+                            <span class="anl-badge-inactive">{% trans "Inactive" %}</span>
+                            {% endif %}
+                        </div>
+                        {% if c.account__code %}
+                        <div style="font-size:0.72rem; color:var(--text-secondary);">{{ c.account__code }}</div>
+                        {% endif %}
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        <div class="anl-fld">
+            <label>{% trans "Product" %}</label>
+            <div class="anl-combo" data-combo="product">
+                <input type="text" class="anl-combo-input" id="comboProductInput"
+                       placeholder="{% trans 'All products' %}" autocomplete="off">
+                <span class="anl-combo-clear" data-combo-clear="product" title="{% trans 'Clear' %}">×</span>
+                <input type="hidden" name="product" id="fldProduct" value="{{ f_product }}" data-fire>
+                <div class="anl-combo-list" id="comboProductList">
+                    <div class="anl-combo-opt" data-value="" data-search="all products">{% trans "All products" %}</div>
+                    {% for p in all_products %}
+                    <div class="anl-combo-opt" data-value="{{ p.designation }}"
+                         data-search="{{ p.designation|lower }} {{ p.code|lower }}"
+                         data-contracts="{{ p.contracts }}"
+                         data-accounts="{{ p.accounts }}"
+                         data-label="{{ p.designation }}">
+                        <div style="font-weight:600;">{{ p.designation }}</div>
+                        <div style="font-size:0.72rem; color:var(--text-secondary);">{{ p.code }}</div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <input type="hidden" name="sort"   id="fldSort"   value="{{ f_sort }}">
+    <input type="hidden" name="metric" id="fldMetric" value="{{ product_metric }}">
+    <input type="hidden" name="tbl_q"  id="fldTblQ"   value="{{ breakdown_q }}">
+    <input type="hidden" name="page"      id="fldPage"     value="{{ breakdown_page }}">
+    <input type="hidden" name="group"     id="fldGroup"    value="{{ breakdown_group }}">
+    <input type="hidden" name="page_size" id="fldPageSize" value="{{ breakdown_page_size }}">
+    <!-- Global time-nav offset (years back from today). Drives every
+         time-aware chart in sync. 0 = default window. -->
+    <input type="hidden" name="time_offset" id="fldTimeOffset" value="{{ time_offset }}">
+
+</div>
+</form>
+
+<!-- FILTER CHIPS -->
+<div class="anl-chips-bar">
+    <div class="anl-preset-wrap">
+        <button type="button" id="anlPresetBtn" class="anl-preset-btn" title="{% trans 'My saved presets' %}">
+            <span class="material-icons-round" style="font-size:16px;">bookmarks</span>
+            {% trans "Presets" %}
+            <span class="material-icons-round" style="font-size:16px;">arrow_drop_down</span>
+        </button>
+        <div class="anl-preset-panel" id="anlPresetPanel"></div>
+    </div>
+    <div class="anl-chips-left" id="chipsBar"></div>
+    <button type="button" id="anlPresetSave" class="anl-btn-save" title="{% trans 'Save current filters as a preset' %}" style="display:none;">
+        <span class="material-icons-round" style="font-size:14px;">bookmark_add</span>
+        {% trans "Save" %}
+    </button>
+</div>
+
+<!-- SAVE PRESET MODAL -->
+<div class="anl-modal-backdrop" id="savePresetModal">
+    <div class="anl-modal" style="max-width:420px;">
+        <div class="anl-modal-header">
+            <span class="material-icons-round" style="color:#22c55e;">bookmark_add</span>
+            <div style="font-weight:700;">{% trans "Save filter preset" %}</div>
+            <button type="button" class="anl-modal-close" id="savePresetClose">×</button>
+        </div>
+        <div class="anl-modal-body">
+            <div style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:12px;">
+                {% trans "Name this combination of filters so you can jump back to it anytime." %}
+            </div>
+            <input type="text" id="savePresetName" placeholder="{% trans 'e.g. Casablanca pharmacies — Q1 2026' %}"
+                   style="width:100%; padding:9px 12px; border:1px solid var(--card-border); border-radius:8px;
+                          background:var(--content-bg); color:var(--text-primary); font-size:0.9rem; font-family:'Inter',sans-serif;">
+            <div id="savePresetWarn" style="margin-top:8px; font-size:0.78rem; color:#f59e0b; display:none;"></div>
+            <div id="savePresetSummary" style="margin-top:14px; padding:10px 12px; background:var(--content-bg);
+                                              border-radius:8px; font-size:0.78rem; color:var(--text-secondary);"></div>
+            <div style="margin-top:16px; display:flex; justify-content:flex-end; gap:8px;">
+                <button type="button" id="savePresetCancel" class="anl-btn-ghost">{% trans "Cancel" %}</button>
+                <button type="button" id="savePresetConfirm" class="anl-btn-save">
+                    <span class="material-icons-round" style="font-size:14px;">check</span>
+                    {% trans "Save" %}
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- KPI CARDS -->
+<div id="kpiSection" class="{% if analytics_deferred %} anl-loading{% endif %}" style="display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin-bottom:20px;">
+
+    <div class="stat-card" style="display:flex; align-items:center; gap:14px;">
+        <div style="width:44px; height:44px; border-radius:12px; background:linear-gradient(135deg,#f59e0b,#ef4444); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <span class="material-icons-round" style="font-size:22px; color:white;">emoji_events</span>
+        </div>
+        <div>
+            <div class="stat-label">{% trans "Total Points" %}</div>
+            <div class="stat-value" id="kpiTotalPoints">{{ kpi_total_points|default:"—" }}</div>
+            <div class="stat-sub">
+                {% trans "within filter scope" %}<span class="anl-pending-sub" id="kpiPending" style="display:none;"></span>
+            </div>
+        </div>
+    </div>
+
+    <div class="stat-card" style="display:flex; align-items:center; gap:14px;">
+        <div style="width:44px; height:44px; border-radius:12px; background:linear-gradient(135deg,#22c55e,#16a34a); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <span class="material-icons-round" style="font-size:22px; color:white;">trending_up</span>
+        </div>
+        <div>
+            <div class="stat-label">{% trans "Daily Average" %}</div>
+            <div class="stat-value" id="kpiDailyAvg">{{ kpi_daily_avg|default:"—" }}</div>
+            <div class="stat-sub"><span id="kpiAvgDays">{{ kpi_avg_days|default:"—" }}</span> {% trans "days in scope" %}</div>
+        </div>
+    </div>
+
+    <div class="stat-card" style="display:flex; align-items:center; gap:14px;">
+        <div style="width:44px; height:44px; border-radius:12px; background:linear-gradient(135deg,#3b82f6,#6366f1); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <span class="material-icons-round" style="font-size:22px; color:white;">category</span>
+        </div>
+        <div>
+            <div class="stat-label">{% trans "Total Products" %}</div>
+            <div class="stat-value" id="kpiTotalProducts">{{ kpi_total_products|default:"—" }}</div>
+            <div class="stat-sub">{% trans "distinct in scope" %}</div>
+        </div>
+    </div>
+
+    <div class="stat-card" style="display:flex; align-items:center; gap:14px;">
+        <div style="width:44px; height:44px; border-radius:12px; background:linear-gradient(135deg,#8b5cf6,#a855f7); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <span class="material-icons-round" style="font-size:22px; color:white;">store</span>
+        </div>
+        <div>
+            <div class="stat-label">{% trans "Total Accounts" %}</div>
+            <div class="stat-value" id="kpiTotalAccounts">{{ kpi_total_accounts|default:"—" }}</div>
+            <div class="stat-sub">{% trans "distinct in scope" %}</div>
+        </div>
+    </div>
+
+</div>
+
+<!-- POINTS AWARDED (now right under the 4 KPI cards) -->
+<div class="card{% if analytics_deferred %} anl-loading{% endif %}" style="margin-bottom:20px;" id="awardedCard">
+    <div class="card-header" style="flex-wrap:wrap;">
+        <div class="card-header-icon"><span class="material-icons-round">show_chart</span></div>
+        <div style="flex:1; min-width:0;">
+            <div class="card-title">
+                {% trans "Points Awarded" %}
+                <span class="anl-scope-note" data-scope-note></span>
+            </div>
+            <div class="anl-ctx-sub" data-ctx-sub data-ctx-scoped></div>
+        </div>
+        <div class="anl-time-nav" data-tn-group="heat"></div>
+    </div>
+    <div id="awardedChart" style="height:240px; cursor:grab;"></div>
+</div>
+
+<!-- HEATMAP (right after Points Awarded) -->
+<div class="card{% if analytics_deferred %} anl-loading{% endif %}" style="margin-bottom:20px;" id="heatmapCard">
+    <div class="card-header" style="flex-wrap:wrap;">
+        <div class="card-header-icon"><span class="material-icons-round">calendar_month</span></div>
+        <div style="flex:1; min-width:0;">
+            <div class="card-title">
+                {% trans "Daily Points" %}
+                <span class="anl-scope-note" data-scope-note></span>
+            </div>
+            <div class="anl-ctx-sub" data-ctx-sub data-ctx-scoped></div>
+        </div>
+        <div class="anl-time-nav" data-tn-group="heat"></div>
+    </div>
+    <div id="heatmapChart" style="height:200px; cursor:pointer;"></div>
+</div>
+
+<!-- CHART ROW 1 -->
+<div class="grid-2" style="margin-bottom:20px;" id="chartsRow1">
+    <div class="card{% if analytics_deferred %} anl-loading{% endif %}">
+        <div class="card-header" style="flex-wrap:wrap;">
+            <div class="card-header-icon"><span class="material-icons-round">bar_chart</span></div>
+            <div style="flex:1; min-width:0;">
+                <div class="card-title" id="timelineTitle">{% trans "Monthly Overview" %}</div>
+                <div class="anl-ctx-sub" data-ctx-sub></div>
+            </div>
+            <div class="anl-time-nav" data-tn-group="month" data-tn-chart="month"></div>
+            <button type="button" id="drillUpBtn" class="anl-btn-ghost anl-icon-btn"
+                    style="display:none;" title="{% trans 'Up one level' %}" aria-label="{% trans 'Up one level' %}">
+                <span class="material-icons-round" style="font-size:14px;">arrow_upward</span>
+            </button>
+        </div>
+        <div id="monthlyChart" style="height:260px; cursor:pointer;" title="{% trans 'Click a month to zoom into its daily breakdown' %}"></div>
+    </div>
+    <div class="card{% if analytics_deferred %} anl-loading{% endif %}">
+        <div class="card-header" style="flex-wrap:wrap;">
+            <div class="card-header-icon"><span class="material-icons-round">grid_view</span></div>
+            <div style="flex:1; min-width:0;">
+                <div class="card-title">{% trans "Top Products" %}</div>
+                <div class="anl-ctx-sub" data-ctx-sub></div>
+            </div>
+            <button type="button" id="prodResetBtn" class="anl-btn-ghost anl-icon-btn"
+                    style="display:none;" title="{% trans 'Reset view' %}" aria-label="{% trans 'Reset view' %}">
+                <span class="material-icons-round" style="font-size:14px;">zoom_out_map</span>
+            </button>
+            <div class="anl-toggle">
+                <button type="button" data-metric="points" id="metBtnP" class="{% if product_metric == 'points' %}active{% endif %}" title="{% trans 'Points generated by this product' %}">{% trans "Points" %}</button>
+                <button type="button" data-metric="qty"    id="metBtnQ" class="{% if product_metric == 'qty' %}active{% endif %}" title="{% trans 'Units sold' %}">{% trans "Qty" %}</button>
+            </div>
+        </div>
+        <div id="productsChart" style="height:260px; cursor:pointer;" title="{% trans 'Click to drill' %}"></div>
+    </div>
+</div>
+
+<!-- CHART ROW 2 -->
+<div class="grid-2" style="margin-bottom:20px;" id="chartsRow2">
+    <div class="card{% if analytics_deferred %} anl-loading{% endif %}">
+        <div class="card-header" style="flex-wrap:wrap;">
+            <div class="card-header-icon"><span class="material-icons-round">leaderboard</span></div>
+            <div style="flex:1; min-width:0;">
+                <div class="card-title" id="acctChartTitle">{% trans "Points per Account" %}</div>
+                <div class="anl-ctx-sub" data-ctx-sub></div>
+            </div>
+            <button type="button" id="acctDrillHomeBtn" class="anl-btn-ghost anl-icon-btn"
+                    style="display:none;" title="{% trans 'Back to accounts' %}" aria-label="{% trans 'Back to accounts' %}">
+                <span class="material-icons-round" style="font-size:14px;">home</span>
+            </button>
+            <button type="button" id="acctDrillUpBtn" class="anl-btn-ghost anl-icon-btn"
+                    style="display:none;" title="{% trans 'Up one level' %}" aria-label="{% trans 'Up one level' %}">
+                <span class="material-icons-round" style="font-size:14px;">arrow_upward</span>
+            </button>
+            <div style="font-size:0.78rem; color:var(--text-secondary);" id="acctChartHint"></div>
+        </div>
+        <div id="accountsChart" style="height:260px; cursor:pointer;"
+             title="{% trans 'Click a bar to drill into that account’s contracts' %}"></div>
+    </div>
+    <div class="card{% if analytics_deferred %} anl-loading{% endif %}">
+        <div class="card-header" style="flex-wrap:wrap;">
+            <div class="card-header-icon"><span class="material-icons-round">upload_file</span></div>
+            <div style="flex:1; min-width:0;">
+                <div class="card-title">{% trans "Submission Frequency" %}</div>
+                <div class="anl-ctx-sub" data-ctx-sub></div>
+            </div>
+            <div class="anl-time-nav" data-tn-group="month" data-tn-chart="sub"></div>
+            <button type="button" id="subDrillUpBtn" class="anl-btn-ghost anl-icon-btn"
+                    style="display:none;" title="{% trans 'Up one level' %}" aria-label="{% trans 'Up one level' %}">
+                <span class="material-icons-round" style="font-size:14px;">arrow_upward</span>
+            </button>
+            <div style="font-size:0.78rem; color:var(--text-secondary);" id="subUnitLbl">{% trans "batches/month" %}</div>
+        </div>
+        <div id="submitChart" style="height:260px; cursor:pointer;" title="{% trans 'Click a month to zoom into its daily breakdown' %}"></div>
+    </div>
+</div>
+
+
+<!-- ──────────────────────────────────────────────────────────────────────── -->
+<!-- BREAKDOWN TABLE — accepted sales, per-sale OR grouped (account, product) -->
+<!-- ──────────────────────────────────────────────────────────────────────── -->
+<div class="card" style="margin-bottom:20px;" id="breakdownCard">
+    <div class="chart-head" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <span class="material-icons-round" style="color:var(--accent);">table_chart</span>
+        <strong>{% trans "Accepted sales breakdown" %}</strong>
+        <span class="anl-row-pill{% if analytics_deferred %} anl-loading-pill{% endif %}" id="rowCountPill" title="{% trans 'Total rows (filter-aware)' %}">0</span>
+
+        <div style="margin-left:auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <!-- Mode toggle -->
+            <div class="anl-mode-toggle" role="tablist" aria-label="{% trans 'Breakdown mode' %}">
+                <button type="button" class="anl-mode-btn{% if breakdown_group != 'none' %} active{% endif %}" data-bd-mode="account_product" role="tab" aria-selected="{% if breakdown_group != 'none' %}true{% else %}false{% endif %}">
+                    <span class="material-icons-round" style="font-size:14px; vertical-align:-2px;">store</span>
+                    {% trans "By account" %}
+                </button>
+                <button type="button" class="anl-mode-btn{% if breakdown_group == 'none' %} active{% endif %}" data-bd-mode="none" role="tab" aria-selected="{% if breakdown_group == 'none' %}true{% else %}false{% endif %}">
+                    <span class="material-icons-round" style="font-size:14px; vertical-align:-2px;">event</span>
+                    {% trans "By date" %}
+                </button>
+            </div>
+
+            <!-- Export menu (CSV / Excel / JSON) — exports exactly this table:
+                 current filters, mode and search. -->
+            <div class="anl-export-wrap">
+                <button type="button" class="anl-btn-ghost" id="exportBtn" aria-haspopup="true" aria-expanded="false"
+                        title="{% trans 'Download this table' %}">
+                    <span class="material-icons-round" style="font-size:14px;">download</span>
+                    {% trans "Export" %}
+                    <span class="material-icons-round" style="font-size:16px;">arrow_drop_down</span>
+                </button>
+                <div class="anl-export-menu" id="exportMenu" role="menu">
+                    <a role="menuitem" data-export="csv" href="{% url 'control:analytics_export_csv' %}">
+                        <span class="material-icons-round">description</span> CSV <small>.csv</small></a>
+                    <a role="menuitem" data-export="xlsx" href="{% url 'control:analytics_export_xlsx' %}">
+                        <span class="material-icons-round">grid_on</span> Excel <small>.xlsx</small></a>
+                    <a role="menuitem" data-export="json" href="{% url 'control:analytics_export_json' %}">
+                        <span class="material-icons-round">data_object</span> JSON <small>.json</small></a>
+                </div>
+            </div>
+
+            <!-- In-table search -->
+            <input type="text" id="tblSearch" placeholder="{% trans 'Search account, product, contract…' %}"
+                   value="{{ breakdown_q }}" class="anl-tbl-search"
+                   style="padding:4px 10px; border:1px solid var(--card-border); background:var(--content-bg); color:var(--text-primary); border-radius:6px; font-size:0.80rem; width:220px;">
+        </div>
+    </div>
+
+    <div class="anl-tbl-wrap{% if analytics_deferred %} anl-loading{% endif %}" style="overflow-x:auto; margin-top:12px;">
+        <table class="anl-tbl" id="breakdownTbl" style="width:100%;">
+            <thead id="breakdownHead"><!-- Rendered by JS to switch columns on mode change --></thead>
+            <tbody id="breakdownBody"></tbody>
+        </table>
+        <div id="breakdownEmpty" style="display:none; padding:30px; text-align:center; color:var(--text-secondary);">
+            <span class="material-icons-round" style="font-size:32px; opacity:0.4;">inbox</span>
+            <div style="margin-top:6px;">{% trans "No accepted sales in scope" %}</div>
+        </div>
+    </div>
+
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:12px; flex-wrap:wrap;">
+        <div id="pgInfo" style="font-size:0.80rem; color:var(--text-secondary);"></div>
+        <div style="display:flex; align-items:center; gap:8px;">
+            <label style="font-size:0.74rem; color:var(--text-secondary);">
+                {% trans "Rows per page" %}
+                <select id="pgSize" name="page_size"
+                        style="margin-left:4px; padding:3px 6px; border:1px solid var(--card-border); background:var(--content-bg); color:var(--text-primary); border-radius:4px; font-size:0.78rem;">
+                    {% for n in "10,25,50,100"|cut:" "|slice:":"|slice:"0" %}{% endfor %}
+                    <option value="10"  {% if breakdown_page_size == 10 %}selected{% endif %}>10</option>
+                    <option value="25"  {% if breakdown_page_size == 25 %}selected{% endif %}>25</option>
+                    <option value="50"  {% if breakdown_page_size == 50 %}selected{% endif %}>50</option>
+                    <option value="100" {% if breakdown_page_size == 100 %}selected{% endif %}>100</option>
+                </select>
+            </label>
+            <button type="button" id="pgPrev" class="anl-btn-ghost">‹ {% trans "Prev" %}</button>
+            <button type="button" id="pgNext" class="anl-btn-ghost">{% trans "Next" %} ›</button>
+        </div>
+    </div>
+</div>
+
+
+<!-- PRODUCT DETAIL MODAL -->
+<div class="anl-modal-backdrop" id="prodModal">
+    <div class="anl-modal">
+        <div class="anl-modal-header">
+            <span class="material-icons-round" style="color:var(--accent);">medication</span>
+            <div style="font-weight:700;" id="prodModalTitle">—</div>
+            <button type="button" class="anl-modal-close" id="prodModalClose">×</button>
+        </div>
+        <div class="anl-modal-body">
+            <div id="prodModalMeta" style="font-size:0.84rem; color:var(--text-secondary); margin-bottom:14px;"></div>
+            <div style="font-weight:600; margin-bottom:6px;">{% trans "Monthly trend (last 12 months)" %}</div>
+            <div id="prodModalChart" style="height:200px; margin-bottom:16px;"></div>
+            <div style="font-weight:600; margin-bottom:6px;">{% trans "Top accounts" %}</div>
+            <table class="anl-tbl" id="prodModalAccTbl">
+                <thead><tr>
+                    <th>{% trans "Account" %}</th>
+                    <th class="num">{% trans "Qty" %}</th>
+                    <th class="num">{% trans "Points" %}</th>
+                </tr></thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+<script id="initBreakdownData" type="application/json">{{ breakdown_json|safe }}</script>
+<script id="initChartTopProducts" type="application/json">{{ chart_top_products_json|safe }}</script>
+<script id="initHeatmapData" type="application/json">{{ heatmap_data_json|safe }}</script>
+<script id="initAcctLookup" type="application/json">{{ acct_lookup_json|safe }}</script>
+<script id="initContractLookup" type="application/json">{{ contract_lookup_json|safe }}</script>
+<script id="initKpiPrev" type="application/json">{{ kpi_prev_json|safe }}</script>
+<script>
+(function () {
+    'use strict';
+
+    var isDark     = document.documentElement.dataset.theme !== 'light';
+    var labelColor = isDark ? '#94a3b8' : '#64748b';
+    var gridLine   = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    var axisLine   = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)';
+    var palette    = ['#1b679b','#22c55e','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#f97316','#ec4899','#14b8a6','#a855f7'];
+
+    // All translated strings used inside JS are passed through |escapejs so
+    // apostrophes/quotes in translations (common in French) don't break the
+    // enclosing JS literal.
+    {% trans "Points" as l1 %}{% trans "Products" as l2 %}{% trans "batches" as l3 %}
+    {% trans "No data in scope" as l4 %}{% trans "awarded" as l5 %}{% trans "No points in scope" as l4b %}
+    {% trans "Page" as l6 %}{% trans "of" as l7 %}{% trans "total" as l8 %}
+    {% trans "pending" as l9 %}{% trans "Link copied!" as l10 %}
+    {% trans "Preset name:" as l11 %}
+    {% trans "Date" as l12 %}{% trans "Contract" as l13 %}{% trans "Product" as l14 %}
+    {% trans "Account" as l15 %}{% trans "Qty" as l16 %}{% trans "PU" as l17 %}
+    var LBL_DATE        = '{{ l12|escapejs }}';
+    var LBL_CONTRACT_SG = '{{ l13|escapejs }}';
+    var LBL_PRODUCT_SG  = '{{ l14|escapejs }}';
+    var LBL_ACCOUNT     = '{{ l15|escapejs }}';
+    var LBL_QTY         = '{{ l16|escapejs }}';
+    var LBL_PU          = '{{ l17|escapejs }}';
+    {% trans "City" as l20 %}{% trans "cities" as l21 %}{% trans "batches/month" as l22 %}{% trans "batches/day" as l23 %}
+    var LBL_CITY        = '{{ l20|escapejs }}';
+    var LBL_CITIES      = '{{ l21|escapejs }}';
+    var LBL_BATCH_MONTH = '{{ l22|escapejs }}';
+    var LBL_BATCH_DAY   = '{{ l23|escapejs }}';
+    {% trans "Previous window" as l18 %}{% trans "Next window" as l19 %}
+    var LBL_TN_PREV = '{{ l18|escapejs }}';
+    var LBL_TN_NEXT = '{{ l19|escapejs }}';
+    {% trans "Previous month" as l24 %}{% trans "Next month" as l25 %}
+    var LBL_TN_PREV_MONTH = '{{ l24|escapejs }}';
+    var LBL_TN_NEXT_MONTH = '{{ l25|escapejs }}';
+    {% trans "This exact preset is already saved under this name — nothing to change." as sp_noop %}
+    {% trans "A preset named" as sp_name_prefix %}
+    {% trans "already exists. Clicking Replace will overwrite it." as sp_name_suffix %}
+    {% trans "This filter set is already saved as" as sp_saved_as %}
+    {% trans "Clicking Rename will rename it to" as sp_rename_to %}
+    {% trans "This exact filter set is already saved as" as sp_saved_as_info %}
+    var SP_MSG_NOOP          = '{{ sp_noop|escapejs }}';
+    var SP_MSG_NAME_PREFIX   = '{{ sp_name_prefix|escapejs }}';
+    var SP_MSG_NAME_SUFFIX   = '{{ sp_name_suffix|escapejs }}';
+    var SP_MSG_SAVED_AS      = '{{ sp_saved_as|escapejs }}';
+    var SP_MSG_RENAME_TO     = '{{ sp_rename_to|escapejs }}';
+    var SP_MSG_SAVED_AS_INFO = '{{ sp_saved_as_info|escapejs }}';
+    var LBL_POINTS    = '{{ l1|escapejs }}';
+    var LBL_PRODUCTS  = '{{ l2|escapejs }}';
+    var LBL_BATCHES   = '{{ l3|escapejs }}';
+    var LBL_NO_DATA   = '{{ l4|escapejs }}';
+    var LBL_NO_POINTS = '{{ l4b|escapejs }}';
+    var HEATMAP_MONTH_NAMES = (document.documentElement.lang || 'en').toLowerCase().indexOf('fr') === 0
+        ? ['Janv','Févr','Mars','Avr','Mai','Juin','Juil','Août','Sept','Oct','Nov','Déc']
+        : ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    var LBL_AWARDED   = '{{ l5|escapejs }}';
+    var LBL_PAGE      = '{{ l6|escapejs }}';
+    var LBL_OF        = '{{ l7|escapejs }}';
+    var LBL_TOTAL     = '{{ l8|escapejs }}';
+    var LBL_PENDING   = '{{ l9|escapejs }}';
+    var LBL_COPIED    = '{{ l10|escapejs }}';
+    var LBL_PRESET_NAME = '{{ l11|escapejs }}';
+
+    var DATA_URL          = '{% url "control:analytics_data" %}';
+    var BREAKDOWN_URL     = '{% url "control:analytics_breakdown" %}';
+    var ANALYTICS_DEFERRED = {% if analytics_deferred %}true{% else %}false{% endif %};
+    var EXPORT_CSV_URL    = '{% url "control:analytics_export_csv" %}';
+    var EXPORT_XLSX_URL   = '{% url "control:analytics_export_xlsx" %}';
+    var PRODUCT_URL_TMPL  = '/control/analytics/product/PK/';
+
+    function parseJSON(id, fallback) {
+        try { var el = document.getElementById(id); return el ? JSON.parse(el.textContent || 'null') : fallback; }
+        catch (e) { return fallback; }
+    }
+
+    {% localize off %}
+    var state = {
+        chart_timeline_lbls:  {{ chart_timeline_lbls|safe }},
+        chart_timeline_keys:  {{ chart_timeline_keys|safe }},
+        chart_timeline_pts:   {{ chart_timeline_pts|safe }},
+        chart_timeline_prods: {{ chart_timeline_prods|safe }},
+        chart_cumulative:     {{ chart_cumulative|safe }},
+        chart_granularity:    '{{ chart_granularity }}',
+        chart_submissions:    {{ chart_submissions|safe }},
+        awarded_lbls:         {{ awarded_lbls|safe }},
+        awarded_vals:         {{ awarded_vals|safe }},
+        chart_top_products:  parseJSON('initChartTopProducts', {points:[], qty:[], revenue:[]}),
+        chart_acct_labels:   {{ chart_acct_labels|safe }},
+        chart_acct_data:     {{ chart_acct_data|safe }},
+        chart_acct_ids:      {{ chart_acct_ids|safe }},
+        heatmap_data:        parseJSON('initHeatmapData', []),
+        heatmap_range:       {{ heatmap_range|safe }},
+        heatmap_scope_label: '{{ heatmap_scope_label }}',
+        breakdown:           parseJSON('initBreakdownData', []),
+        breakdown_total:     {{ breakdown_total }},
+        breakdown_page:      {{ breakdown_page }},
+        breakdown_pages:     {{ breakdown_pages }},
+        breakdown_page_size: {{ breakdown_page_size }},
+        breakdown_group:     '{{ breakdown_group }}',
+        time_offset:         {{ time_offset }},
+        month_has_prev:      {% if month_has_prev %}true{% else %}false{% endif %},
+        month_has_next:      {% if month_has_next %}true{% else %}false{% endif %},
+        heat_has_prev:       {% if heat_has_prev %}true{% else %}false{% endif %},
+        heat_has_next:       {% if heat_has_next %}true{% else %}false{% endif %},
+        month_window_from:   '{{ month_window_from }}',
+        month_window_to:     '{{ month_window_to }}',
+        kpi_total_points:    {{ kpi_total_points|default:0 }},
+        kpi_daily_avg:       {{ kpi_daily_avg|default:0 }},
+        kpi_avg_days:        {{ kpi_avg_days|default:0 }},
+        kpi_total_products:  {{ kpi_total_products|default:0 }},
+        kpi_total_accounts:  {{ kpi_total_accounts|default:0 }},
+        kpi_pending_points:  {{ kpi_pending_points|default:0 }},
+        kpi_prev:            parseJSON('initKpiPrev', {}),
+        f_sort:              '{{ f_sort }}',
+        product_metric:      '{{ product_metric }}'
+    };
+    {% endlocalize %}
+
+    var acctLookup     = parseJSON('initAcctLookup', {});
+    var contractLookup = parseJSON('initContractLookup', {});
+
+    var monthChart   = echarts.init(document.getElementById('monthlyChart'), null, { renderer: 'svg' });
+    var prodChart    = echarts.init(document.getElementById('productsChart'), null, { renderer: 'svg' });
+    var acctChart    = echarts.init(document.getElementById('accountsChart'), null, { renderer: 'svg' });
+    var subChart     = echarts.init(document.getElementById('submitChart'),   null, { renderer: 'svg' });
+    var heatChart    = echarts.init(document.getElementById('heatmapChart'),  null, { renderer: 'svg' });
+    var awardedChart = echarts.init(document.getElementById('awardedChart'),  null, { renderer: 'svg' });
+    var prodModalChart = null;
+
+    function emptyOpt(title) {
+        return { graphic: [{ type: 'text', left: 'center', top: 'middle',
+                 style: { text: title, fill: labelColor, font: '12px Inter, sans-serif' } }] };
+    }
+
+    function xLabelsFor(lbls, isDaily, keys) {
+        // For daily granularity, strip to just the day number (01, 02, …);
+        // vertical rotation so all fit without truncation.
+        if (isDaily) {
+            return lbls.map(function (s) { var m = /(\d{1,2})/.exec(s); return m ? m[1] : s; });
+        }
+        // Monthly: rebuild from ISO keys so month names honour the UI locale
+        // instead of the server's strftime output.
+        if (keys && keys.length) {
+            return keys.map(function (k) {
+                if (!k || k.length < 7) return k;
+                try {
+                    var d = new Date(parseInt(k.slice(0, 4), 10),
+                                     parseInt(k.slice(5, 7), 10) - 1, 1);
+                    return d.toLocaleDateString(UI_LOCALE, { month: 'short', year: 'numeric' });
+                } catch (e) { return k; }
+            });
+        }
+        return lbls;
+    }
+
+    function renderMonth() {
+        // Prefer chart-local drill state when present; otherwise use the shared state.
+        var src = _monthDrill || {
+            pts:   state.chart_timeline_pts,
+            prods: state.chart_timeline_prods,
+            lbls:  state.chart_timeline_lbls,
+            keys:  state.chart_timeline_keys,
+            gran:  state.chart_granularity
+        };
+        var pts   = src.pts   || [];
+        var prods = src.prods || [];
+        var keys  = src.keys  || [];
+        var isDaily = src.gran === 'day';
+        var lbls  = xLabelsFor(src.lbls || [], isDaily, keys);
+        // Always draw the axes + bars (even all-zero) so an empty filter
+        // scope shows a flat zeroed chart instead of a "No data" overlay.
+        var opt = {
+            tooltip: {
+                trigger: 'axis', axisPointer: { type: 'shadow' },
+                formatter: function (p) {
+                    var idx = p[0].dataIndex;
+                    var head = fmtTimelineKey(keys[idx]) || (src.lbls || [])[idx] || p[0].name;
+                    return head + '<br/>'
+                        + '<span style="color:' + palette[0] + ';">●</span> ' + LBL_POINTS + ': <b>' + pts[idx] + '</b><br/>'
+                        + '<span style="color:' + palette[1] + ';">●</span> ' + LBL_PRODUCTS + ': <b>' + prods[idx] + '</b>';
+                }
+            },
+            legend: { data: [LBL_POINTS, LBL_PRODUCTS], textStyle: { color: labelColor } },
+            grid: { left: 45, right: 45, bottom: 72, top: 36 },
+            xAxis: {
+                type: 'category', data: lbls,
+                axisLine: { lineStyle: { color: axisLine } },
+                axisLabel: { color: labelColor, fontSize: 11, rotate: 90, interval: 0 }
+            },
+            yAxis: [
+                { type: 'value', name: LBL_POINTS, nameTextStyle: { color: labelColor }, axisLine: { show: false }, splitLine: { lineStyle: { color: gridLine } }, axisLabel: { color: labelColor, fontSize: 11 } },
+                { type: 'value', name: LBL_PRODUCTS, nameTextStyle: { color: labelColor }, axisLine: { show: false }, splitLine: { show: false }, axisLabel: { color: labelColor, fontSize: 11 } }
+            ],
+            series: [
+                { name: LBL_POINTS, type: 'bar', data: pts, itemStyle: { color: palette[0], borderRadius: [4,4,0,0] }, barMaxWidth: isDaily ? 16 : 24 },
+                { name: LBL_PRODUCTS, type: 'bar', data: prods, itemStyle: { color: palette[1], borderRadius: [4,4,0,0] }, yAxisIndex: 1, barMaxWidth: isDaily ? 16 : 24 }
+            ]
+        };
+        monthChart.setOption(opt, true);
+    }
+
+    function renderProd() {
+        var data = (state.chart_top_products || {})[state.product_metric] || [];
+        var opt = data.length ? {
+            tooltip: { formatter: function (p) { return p.name + '<br/><b>' + (p.value || 0).toLocaleString() + '</b>'; } },
+            series: [{
+                type: 'treemap', data: data,
+                roam: false,                     // no wheel/pinch zoom or pan
+                nodeClick: 'zoomToNode',         // click a tile → auto-zoom to it
+                breadcrumb: { show: false },
+                label: { show: true, color: '#fff', fontSize: 11, fontWeight: 600,
+                         formatter: function (p) { return p.name + '\n' + (p.value || 0).toLocaleString(); } },
+                itemStyle: { borderColor: isDark ? '#0f172a' : '#f1f5f9', borderWidth: 2, gapWidth: 2 },
+                levels: [{ color: palette, colorMappingBy: 'index' }]
+            }]
+        } : Object.assign({ series: [] }, emptyOpt(LBL_NO_POINTS));
+        prodChart.setOption(opt, true);   // notMerge → also undoes any tile zoom
+        document.getElementById('prodResetBtn').style.display = 'none';
+    }
+
+    function renderAcct() {
+        // Three possible sources: no drill (aggregate), level-1 contract
+        // drill, or level-2 product drill. Picks whichever is on top.
+        var top = _acctTop();
+        var src = top || {
+            lbls: state.chart_acct_labels,
+            data: state.chart_acct_data,
+            level: 0
+        };
+        var lbls = src.lbls || [];
+        var data = src.data || [];
+        var barColor = src.level === 0 ? palette[2]
+                     : src.level === 1 ? palette[0]
+                     :                   palette[4];
+        // Vertical slider on the right side kicks in only when the list is
+        // long enough that bars would otherwise squash. The window shows the
+        // top N rows (sorted by points desc) by default; user can drag or
+        // wheel-scroll to reach the rest.
+        var VISIBLE = 12;
+        var needsZoom = lbls.length > VISIBLE;
+        var isMobile = window.innerWidth <= 640;
+        var opt = data.length ? {
+            tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' },
+                       formatter: function (p) { var d = p[0]; return d.name + '<br/><b>' + (d.value || 0).toLocaleString() + '</b> ' + LBL_POINTS; } },
+            grid: {
+                left:   isMobile ? 72 : 110,
+                right:  needsZoom ? (isMobile ? 36 : 50) : 24,
+                bottom: 24, top: 10
+            },
+            xAxis: { type: 'value', splitLine: { lineStyle: { color: gridLine } }, axisLabel: { color: labelColor, fontSize: 11 } },
+            yAxis: { type: 'category', data: lbls.slice().reverse(), axisLabel: { color: labelColor, fontSize: 11, width: isMobile ? 64 : 100, overflow: 'truncate' }, axisLine: { lineStyle: { color: axisLine } } },
+            dataZoom: needsZoom ? [
+                { type: 'slider', yAxisIndex: 0, orient: 'vertical',
+                  right: isMobile ? 6 : 8, width: isMobile ? 12 : 18, top: 10, bottom: 24,
+                  startValue: Math.max(0, lbls.length - VISIBLE),
+                  endValue: lbls.length - 1,
+                  // Floor on the zoom window so bars never shrink to a smear;
+                  // dragging a handle past the floor slides the opposite handle
+                  // along, preserving the minimum span.
+                  minValueSpan: 4,
+                  // Disable brush-select — brushing a region smaller than
+                  // minValueSpan would otherwise bypass the floor.
+                  brushSelect: false,
+                  showDetail: false,
+                  showDataShadow: true,
+                  dataBackground: {
+                      areaStyle: { color: barColor, opacity: 0.35 },
+                      lineStyle: { color: barColor, opacity: 0.6, width: 1 }
+                  },
+                  selectedDataBackground: {
+                      areaStyle: { color: barColor, opacity: 0.75 },
+                      lineStyle: { color: barColor, opacity: 1, width: 1 }
+                  },
+                  borderColor: 'transparent',
+                  fillerColor: isDark ? 'rgba(27,103,155,0.35)' : 'rgba(27,103,155,0.25)',
+                  handleStyle: { color: palette[0] },
+                  moveHandleStyle: { color: palette[0] },
+                  textStyle: { color: labelColor } },
+                { type: 'inside', yAxisIndex: 0, orient: 'vertical',
+                  startValue: Math.max(0, lbls.length - VISIBLE),
+                  endValue: lbls.length - 1,
+                  minValueSpan: 4 }
+            ] : [],
+            series: [{ type: 'bar', data: data.slice().reverse(),
+                       itemStyle: { color: barColor, borderRadius: [0,4,4,0] },
+                       barMaxWidth: 18 }]
+        } : Object.assign({ grid: { left: 110, right: 24, bottom: 24, top: 10 }, xAxis: { show: false }, yAxis: { show: false }, series: [] }, emptyOpt(LBL_NO_POINTS));
+        acctChart.setOption(opt, true);
+    }
+
+    function renderSub() {
+        var src = _subDrill || {
+            data: state.chart_submissions,
+            lbls: state.chart_timeline_lbls,
+            keys: state.chart_timeline_keys,
+            gran: state.chart_granularity
+        };
+        var data = src.data || [];
+        var raw  = src.lbls || [];
+        var keys = src.keys || [];
+        var isDaily = src.gran === 'day';
+        var lbls = xLabelsFor(raw, isDaily, keys);
+        var opt = {
+            tooltip: {
+                trigger: 'axis', axisPointer: { type: 'shadow' },
+                formatter: function (p) {
+                    var idx = p[0].dataIndex;
+                    var head = fmtTimelineKey(keys[idx]) || raw[idx];
+                    return head + '<br/><b>' + p[0].value + '</b> ' + LBL_BATCHES;
+                }
+            },
+            grid: { left: 40, right: 20, bottom: 70, top: 20 },
+            xAxis: {
+                type: 'category', data: lbls,
+                axisLabel: { color: labelColor, fontSize: 11, rotate: 90, interval: 0 },
+                axisLine: { lineStyle: { color: axisLine } }
+            },
+            yAxis: { type: 'value', splitLine: { lineStyle: { color: gridLine } }, axisLabel: { color: labelColor, fontSize: 11 } },
+            series: [{ type: 'bar', data: data, itemStyle: { color: palette[5], borderRadius: [4,4,0,0] }, barMaxWidth: isDaily ? 16 : 24 }]
+        };
+        subChart.setOption(opt, true);
+    }
+
+    // Rebuild the x-axis label config based on the visible range (full data
+    // length when not zoomed; narrower slice when the user has zoomed in).
+    function awardedAxisLabel(visibleLen) {
+        var dayMode   = visibleLen <= 31;    // zoomed in → full readable date
+        var monthMode = visibleLen > 60;     // too many for day-level labels
+        // Fewer labels when the format is wide ("04 mai 2026" takes more space)
+        var labelCount = dayMode ? 5 : 8;
+        return {
+            color: labelColor, fontSize: 10,
+            interval: Math.max(0, Math.floor(visibleLen / labelCount) - 1),
+            hideOverlap: true,
+            formatter: function (iso) {
+                try {
+                    var d = new Date(iso + 'T00:00:00');
+                    if (dayMode) {
+                        return d.toLocaleDateString(UI_LOCALE,
+                            { day: '2-digit', month: 'long', year: 'numeric' });
+                    }
+                    if (monthMode) return d.toLocaleDateString(UI_LOCALE, { month: 'short', year: '2-digit' });
+                    return d.toLocaleDateString(UI_LOCALE, { day: '2-digit', month: 'short' });
+                } catch (e) { return iso; }
+            }
+        };
+    }
+
+    function renderAwarded() {
+        var raw  = state.awarded_lbls || [];
+        var data = state.awarded_vals || [];
+        // Cumulative points: 0 at the bottom, the curve climbs as points accrue.
+        var has = data.length > 0 && data[data.length - 1] > 0;
+        var opt = has ? {
+            tooltip: {
+                trigger: 'axis',
+                formatter: function (p) {
+                    return fmtDateLong(raw[p[0].dataIndex]) + '<br/><b>'
+                        + p[0].value.toLocaleString() + '</b> ' + LBL_POINTS + ' ' + LBL_AWARDED;
+                }
+            },
+            grid: { left: 65, right: 20, bottom: 40, top: 20 },
+            xAxis: {
+                type: 'category', data: raw,
+                boundaryGap: false,
+                axisLine: { show: true, lineStyle: { color: axisLine } },
+                axisTick: { show: false },
+                axisLabel: awardedAxisLabel(raw.length)
+            },
+            yAxis: {
+                type: 'value',
+                splitLine: { lineStyle: { color: gridLine } },
+                axisLabel: { color: labelColor, fontSize: 11, formatter: fmtCompact }
+            },
+            // Pinch zoom only (two-finger touch); mouse-wheel zoom disabled
+            // so page scrolling doesn't accidentally zoom the chart.
+            dataZoom: [{
+                type: 'inside', xAxisIndex: 0,
+                zoomOnMouseWheel: false,
+                moveOnMouseMove: false,
+                moveOnMouseWheel: false,
+                filterMode: 'none',
+                minValueSpan: 7
+            }],
+            series: [{
+                // Thin line + visible dots at each sampled day — makes the
+                // discrete nature of the data obvious and gives the user
+                // something to visually anchor to without x-axis labels.
+                type: 'line', data: data, smooth: false, symbol: 'circle', symbolSize: 5,
+                step: 'end',
+                itemStyle: { color: palette[1], borderColor: palette[1] },
+                lineStyle: { color: palette[1], width: 1.5 },
+                areaStyle: {
+                    color: {
+                        type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+                        colorStops: [
+                            { offset: 0, color: 'rgba(34,197,94,0.45)' },
+                            { offset: 1, color: 'rgba(34,197,94,0.02)' }
+                        ]
+                    }
+                }
+            }]
+        } : Object.assign({ grid: { left: 55, right: 20, bottom: 24, top: 20 }, xAxis: { show: false }, yAxis: { show: false }, series: [] }, emptyOpt(LBL_NO_DATA));
+        awardedChart.setOption(opt, true);
+    }
+
+    function renderHeat() {
+        var data = state.heatmap_data || [];
+        var range = state.heatmap_range || [];
+        // Keep rendering the calendar for the range even with no data — the
+        // user still sees the month grid (empty squares) instead of a blank
+        // "No data" overlay.
+        if (!data.length) data = [];
+        var vals = data.map(function (d) { return d[1]; });
+        var maxV = Math.max.apply(null, vals.concat([1]));
+        var isMobile = window.innerWidth <= 640;
+        heatChart.setOption({
+            tooltip: {
+                padding: [6, 10],
+                textStyle: { fontSize: 11 },
+                formatter: function (p) {
+                    return '<span style="color:' + labelColor + ';font-size:10px;">'
+                         + fmtDateLong(p.value[0]) + '</span>'
+                         + '<br/><b>' + (p.value[1] || 0).toLocaleString() + '</b> ' + LBL_POINTS;
+                }
+            },
+            visualMap: {
+                // Gradient starts at 1 so a single-point day is already visible,
+                // but the starting colour is only lightly saturated so the full
+                // range still looks graduated (not uniformly green).
+                min: 1, max: Math.max(maxV, 1), calculable: false,
+                show: !isMobile,              // hide the legend on phones
+                orient: 'vertical', right: 8, top: 'middle',
+                itemWidth: 10, itemHeight: 120,
+                textStyle: { color: labelColor, fontSize: 10 },
+                inRange: { color: isDark
+                    ? ['#17331f', '#1f6b35', '#2ea043', '#39d353', '#4ade80']
+                    : ['#dcfce7', '#9be9a8', '#4ade80', '#22c55e', '#15803d'] }
+            },
+            calendar: {
+                top: 20, left: isMobile ? 24 : 40,
+                right: isMobile ? 10 : 60,    // reclaim right space on mobile
+                bottom: 20, cellSize: ['auto', isMobile ? 12 : 15],
+                range: range,
+                splitLine: {
+                    show: true,
+                    lineStyle: { color: isDark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.35)', width: 1.5, type: 'solid' }
+                },
+                itemStyle: { borderWidth: 1, borderColor: isDark ? '#0f172a' : '#f8fafc',
+                             color: isDark ? '#1b2238' : '#ebedf0' },
+                yearLabel: { show: false },
+                monthLabel: { color: labelColor, fontSize: 10, nameMap: HEATMAP_MONTH_NAMES, position: 'top', margin: 8 },
+                dayLabel: { color: labelColor, fontSize: 9, firstDay: 1 }
+            },
+            series: [{ type: 'heatmap', coordinateSystem: 'calendar', data: data }]
+        }, true);
+    }
+
+    function esc(s) {
+        if (s === null || s === undefined) return '';
+        return String(s).replace(/[&<>"']/g, function (c) {
+            return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+        });
+    }
+
+    function renderBreakdown() {
+        var head  = document.getElementById('breakdownHead');
+        var body  = document.getElementById('breakdownBody');
+        var empty = document.getElementById('breakdownEmpty');
+        var pill  = document.getElementById('rowCountPill');
+        if (!head || !body) return;
+
+        var mode  = state.breakdown_group || 'account_product';
+        var rows  = state.breakdown || [];
+        pill.textContent = state.breakdown_total;
+
+        // Keep the mode toggle buttons visually in sync with state.
+        document.querySelectorAll('.anl-mode-btn').forEach(function (btn) {
+            var on = btn.dataset.bdMode === mode;
+            btn.classList.toggle('active', on);
+            btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+
+        if (mode === 'account_product') {
+            head.innerHTML =
+                '<tr>'
+                + '<th>' + LBL_ACCOUNT  + '</th>'
+                + '<th>' + LBL_CONTRACT_SG + '</th>'
+                + '<th>' + LBL_PRODUCT_SG + '</th>'
+                + '<th class="num">' + LBL_QTY + '</th>'
+                + '<th class="num">' + LBL_PU  + '</th>'
+                + '<th class="num">' + LBL_POINTS + '</th>'
+                + '</tr>';
+        } else {
+            head.innerHTML =
+                '<tr>'
+                + '<th>' + LBL_DATE     + '</th>'
+                + '<th>' + LBL_CONTRACT_SG + '</th>'
+                + '<th>' + LBL_PRODUCT_SG  + '</th>'
+                + '<th class="num">' + LBL_QTY    + '</th>'
+                + '<th class="num">' + LBL_PU     + '</th>'
+                + '<th class="num">' + LBL_POINTS + '</th>'
+                + '</tr>';
+        }
+
+        if (!rows.length) {
+            body.innerHTML = '';
+            empty.style.display = '';
+        } else {
+            empty.style.display = 'none';
+            if (mode === 'account_product') {
+                body.innerHTML = rows.map(function (r) {
+                    var accCode  = r.account_code  ? '<div style="font-size:0.74rem;color:var(--text-secondary);"><span class="anl-code-chip">' + esc(r.account_code) + '</span></div>' : '';
+                    var prodCode = r.product_code ? '<div style="font-size:0.74rem;color:var(--text-secondary);"><span class="anl-code-chip">' + esc(r.product_code) + '</span></div>' : '';
+                    return '<tr>'
+                        + '<td><div style="font-weight:600;">' + esc(r.account_name || '—') + '</div>' + accCode + '</td>'
+                        + '<td><div style="font-weight:500;">' + esc(r.contract_title || '—') + '</div></td>'
+                        + '<td><div style="font-weight:500;">' + esc(r.product_name) + '</div>' + prodCode + '</td>'
+                        + '<td class="num">' + r.total_qty + '</td>'
+                        + '<td class="num">' + Number(r.avg_pu || 0).toFixed(2) + '</td>'
+                        + '<td class="num"><span class="anl-pts">' + r.total_pts + '</span></td>'
+                        + '</tr>';
+                }).join('');
+            } else {
+                body.innerHTML = rows.map(function (r) {
+                    var accCode  = r.account_code  ? '<span class="anl-code-chip">' + esc(r.account_code) + '</span>' : '';
+                    var prodCode = r.product_code ? '<span class="anl-code-chip">' + esc(r.product_code) + '</span>' : '';
+                    return '<tr>'
+                        + '<td style="white-space:nowrap; font-variant-numeric:tabular-nums;">' + esc(r.sale_datetime) + '</td>'
+                        + '<td><div style="font-weight:500;">' + esc(r.contract_title || '—') + '</div>'
+                        + '<div style="font-size:0.74rem; color:var(--text-secondary);">' + esc(r.account_name || '') + ' ' + accCode + '</div></td>'
+                        + '<td><div style="font-weight:500;">' + esc(r.product_name) + '</div>'
+                        + '<div style="font-size:0.74rem; color:var(--text-secondary);">' + prodCode + '</div></td>'
+                        + '<td class="num">' + r.qty + '</td>'
+                        + '<td class="num">' + Number(r.pu || 0).toFixed(2) + '</td>'
+                        + '<td class="num"><span class="anl-pts">' + r.pts + '</span></td>'
+                        + '</tr>';
+                }).join('');
+            }
+        }
+
+        document.getElementById('pgInfo').textContent =
+            LBL_PAGE + ' ' + state.breakdown_page + ' ' + LBL_OF + ' ' + state.breakdown_pages
+            + ' · ' + state.breakdown_total + ' ' + LBL_TOTAL;
+        document.getElementById('pgPrev').disabled = state.breakdown_page <= 1;
+        document.getElementById('pgNext').disabled = state.breakdown_page >= state.breakdown_pages;
+    }
+
+    // 1 234 → "1,2K", 5 478 148 → "5,48M" (locale-aware). Below 1 000 the
+    // number is shown as is. The exact value stays available as a tooltip.
+    function fmtCompact(n) {
+        var v = Number(n) || 0;
+        if (Math.abs(v) < 1000) return v.toLocaleString(UI_LOCALE);
+        try {
+            return new Intl.NumberFormat(UI_LOCALE, {
+                notation: 'compact', maximumFractionDigits: Math.abs(v) < 1e6 ? 1 : 2
+            }).format(v);
+        } catch (e) { return v.toLocaleString(); }
+    }
+    function setKpi(id, value) {
+        var el = document.getElementById(id);
+        el.textContent = fmtCompact(value);
+        el.title = (Number(value) || 0).toLocaleString(UI_LOCALE);
+    }
+    function renderKPIs() {
+        setKpi('kpiTotalPoints',   state.kpi_total_points);
+        setKpi('kpiDailyAvg',      state.kpi_daily_avg);
+        setKpi('kpiAvgDays',       state.kpi_avg_days);
+        setKpi('kpiTotalProducts', state.kpi_total_products);
+        setKpi('kpiTotalAccounts', state.kpi_total_accounts);
+        var pend = document.getElementById('kpiPending');
+        if (state.kpi_pending_points > 0) {
+            pend.style.display = 'inline-block';
+            pend.textContent = '+' + fmtCompact(state.kpi_pending_points) + ' ' + LBL_PENDING;
+            pend.title = Number(state.kpi_pending_points).toLocaleString(UI_LOCALE);
+        } else {
+            pend.style.display = 'none';
+        }
+    }
+
+    function renderChips() {
+        var bar = document.getElementById('chipsBar');
+        var _form = document.getElementById('anlForm');
+        var fd = new FormData(_form);
+        var chips = [];
+        var labels = {
+            date_from: '{% trans "From" %}', date_to: '{% trans "To" %}',
+            product: '{% trans "Product" %}', account: '{% trans "Account" %}',
+            contract: '{% trans "Contract" %}',
+            tbl_q: '{% trans "Search" %}',
+        };
+        function chip(key, label, value) {
+            chips.push('<span class="anl-chip">' + esc(label) + ': ' + esc(value)
+                + ' <span class="anl-chip-x" data-chip="' + key + '">×</span></span>');
+        }
+        if (fd.get('date_from'))  chip('date_from', labels.date_from, fmtDateLong(fd.get('date_from')));
+        if (fd.get('date_to'))    chip('date_to',   labels.date_to,   fmtDateLong(fd.get('date_to')));
+        if (fd.getAll('city').length) chip('city', LBL_CITY, fd.getAll('city').join(', '));
+        if (fd.get('account'))    chip('account',   labels.account,   acctLookup[fd.get('account')] || fd.get('account'));
+        if (fd.get('contract'))   chip('contract',  labels.contract,  contractLookup[fd.get('contract')] || fd.get('contract'));
+        // Toggle chip only when the non-default "All" is selected (so staff
+        // see the state at a glance and can also save/restore it in presets).
+        if (fd.get('active_only') === '0') chip('active_only', '{% trans "Contracts" %}', '{% trans "all (incl. inactive)" %}');
+        if (fd.get('product'))    chip('product',   labels.product,   fd.get('product'));
+        if (fd.get('tbl_q'))      chip('tbl_q',     labels.tbl_q,     fd.get('tbl_q'));
+
+        if (chips.length) {
+            chips.push('<button type="button" class="anl-chip-clear" id="chipsClearBtn">'
+                + '<span class="material-icons-round" style="font-size:14px;">close</span> {% trans "Clear all" %}</button>');
+        }
+        bar.innerHTML = chips.join('');
+
+        // Save-preset button only matters when at least one filter is set
+        var saveBtn = document.getElementById('anlPresetSave');
+        if (saveBtn) saveBtn.style.display = chips.length ? 'inline-flex' : 'none';
+
+        bar.querySelectorAll('[data-chip]').forEach(function (el) {
+            el.addEventListener('click', function () {
+                var key = el.dataset.chip;
+                // The active_only chip is a toggle, not a free-text filter —
+                // "clearing" it means reverting to the default (Active),
+                // which also re-locks the dropdown + may drop an inactive pick.
+                if (key === 'active_only') {
+                    var btn = document.querySelector('.anl-ao-btn[data-ao="1"]');
+                    if (btn) btn.click();
+                    return;
+                }
+                if (key === 'city') {
+                    if (_cityApi) _cityApi.clear();   // also re-narrows the other combos + refetches
+                    return;
+                }
+                var input = _form.querySelector('[name="' + key + '"]');
+                if (input) {
+                    input.value = '';
+                    if (key === 'account' || key === 'contract' || key === 'product') {
+                        var api = _combos[key]; if (api) api.syncLabel();
+                    }
+                }
+                fireFilterChange(true);
+            });
+        });
+        var cc = document.getElementById('chipsClearBtn');
+        if (cc) cc.addEventListener('click', function () {
+            window.location.href = window.location.pathname;
+        });
+    }
+
+    function renderDrillState() {
+        var monthDrilled = !!_monthDrill;
+        var monthIsDaily = (monthDrilled ? _monthDrill.gran : state.chart_granularity) === 'day';
+        document.getElementById('timelineTitle').textContent =
+            monthIsDaily ? '{% trans "Daily Overview" %}' : '{% trans "Monthly Overview" %}';
+        document.getElementById('drillUpBtn').style.display = monthDrilled ? 'inline-flex' : 'none';
+        document.getElementById('subDrillUpBtn').style.display = _subDrill ? 'inline-flex' : 'none';
+        var subDaily = (_subDrill ? _subDrill.gran : state.chart_granularity) === 'day';
+        document.getElementById('subUnitLbl').textContent = subDaily ? LBL_BATCH_DAY : LBL_BATCH_MONTH;
+
+        // Points-per-X drill chrome (3 levels)
+        var acctT = document.getElementById('acctChartTitle');
+        var acctH = document.getElementById('acctChartHint');
+        var acctUp   = document.getElementById('acctDrillUpBtn');
+        var acctHome = document.getElementById('acctDrillHomeBtn');
+        var top = _acctTop();
+        if (!top) {
+            acctT.textContent = '{% trans "Points per Account" %}';
+            acctH.textContent = '';
+            acctUp.style.display   = 'none';
+            acctHome.style.display = 'none';
+        } else if (top.level === 1) {
+            acctT.textContent = '{% trans "Points per Contract" %} — ' + (top.accountName || '');
+            acctH.textContent = '';
+            acctUp.style.display   = 'inline-flex';
+            acctHome.style.display = 'inline-flex';
+        } else { // level 2
+            acctT.textContent = '{% trans "Points per Product" %} — ' + (top.contractTitle || '');
+            acctH.textContent = '';
+            acctUp.style.display   = 'inline-flex';
+            acctHome.style.display = 'inline-flex';
+        }
+    }
+
+    // Readable "10 September 2026" style; honours the page's lang attribute.
+    var UI_LOCALE = (document.documentElement.lang || 'en-GB');
+    function fmtDateLong(iso) {
+        if (!iso) return '';
+        try {
+            var d = new Date(iso + 'T00:00:00');
+            if (isNaN(d.getTime())) return iso;
+            return d.toLocaleDateString(UI_LOCALE, { day: 'numeric', month: 'long', year: 'numeric' });
+        } catch (e) { return iso; }
+    }
+
+    // Format a timeline key (YYYY-MM for months, YYYY-MM-DD for days) into
+    // a readable, locale-aware label used in chart tooltips.
+    function fmtTimelineKey(key) {
+        if (!key) return '';
+        try {
+            if (key.length === 7) {   // "YYYY-MM" → "March 2026"
+                var d = new Date(parseInt(key.slice(0, 4), 10),
+                                 parseInt(key.slice(5, 7), 10) - 1, 1);
+                return d.toLocaleDateString(UI_LOCALE, { month: 'long', year: 'numeric' });
+            }
+            // "YYYY-MM-DD" → "04 April 2026"
+            var d2 = new Date(key + 'T00:00:00');
+            return d2.toLocaleDateString(UI_LOCALE, { day: '2-digit', month: 'long', year: 'numeric' });
+        } catch (e) { return key; }
+    }
+
+    function renderCtxSub() {
+        var _form = document.getElementById('anlForm');
+        if (!_form) return;
+        var fd = new FormData(_form);
+        var city = fd.getAll('city').join(', ');
+        var acc = fd.get('account');
+        var con = fd.get('contract');
+        var prod = (fd.get('product') || '').trim();
+        var from = fd.get('date_from');
+        var to   = fd.get('date_to');
+
+        // Pre-format the enclosing-month label (readable in current locale).
+        var scopedPeriod = '';
+        var raw = state.heatmap_scope_label;
+        if (raw) {
+            var parts = raw.split('-');
+            if (parts.length === 2) {
+                var d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1);
+                scopedPeriod = d.toLocaleDateString(UI_LOCALE, { month: 'long', year: 'numeric' });
+            }
+        }
+
+        function buildRows(useScopedPeriod) {
+            var rows = [];
+            function row(lbl, val) {
+                rows.push('<div class="row"><span class="lbl">' + esc(lbl) + ':</span> <span class="val">' + val + '</span></div>');
+            }
+            if (city) row(LBL_CITY, esc(city));
+            if (acc)  row('{% trans "Account" %}',  esc(acctLookup[acc] || acc));
+            if (con)  row('{% trans "Contract" %}', esc(contractLookup[con] || con));
+            if (prod) row('{% trans "Product" %}',  esc(prod));
+
+            // On the heatmap/awarded cards, when the filter expands to a full
+            // calendar month, show "May 2026" instead of "2 May → 2 May".
+            if (useScopedPeriod && scopedPeriod) {
+                row('{% trans "Period" %}', esc(scopedPeriod));
+            } else if (from && to && from === to) {
+                // Same day on both ends → show just the day, not "X → X"
+                row('{% trans "Period" %}', esc(fmtDateLong(from)));
+            } else if (from && to) {
+                row('{% trans "Period" %}', esc(fmtDateLong(from)) + ' → ' + esc(fmtDateLong(to)));
+            } else if (from) {
+                row('{% trans "From" %}',   esc(fmtDateLong(from)));
+            } else if (to) {
+                row('{% trans "Until" %}',  esc(fmtDateLong(to)));
+            }
+            if (!rows.length) rows.push('<div class="row"><span class="lbl">{% trans "All accounts, all contracts" %}</span></div>');
+            return rows.join('');
+        }
+
+        var htmlDefault = buildRows(false);
+        var htmlScoped  = buildRows(true);
+        document.querySelectorAll('[data-ctx-sub]').forEach(function (el) {
+            el.innerHTML = el.hasAttribute('data-ctx-scoped') ? htmlScoped : htmlDefault;
+        });
+    }
+
+    function renderScopeNote() {
+        var label = state.heatmap_scope_label;
+        var text = '';
+        if (label) {
+            // "YYYY-MM" → readable "September 2026" in current locale
+            var parts = label.split('-');
+            if (parts.length === 2) {
+                var d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1);
+                text = d.toLocaleDateString(UI_LOCALE, { month: 'long', year: 'numeric' });
+            } else {
+                text = label;
+            }
+        }
+        document.querySelectorAll('[data-scope-note]').forEach(function (el) {
+            if (text) { el.style.display = 'inline-flex'; el.textContent = text; }
+            else      { el.style.display = 'none'; el.textContent = ''; }
+        });
+    }
+
+    function renderAll() {
+        renderMonth(); renderProd(); renderAcct(); renderSub(); renderHeat();
+        renderAwarded(); renderKPIs(); renderChips(); renderDrillState();
+        renderCtxSub(); renderScopeNote(); renderBreakdown(); renderTimeNav();
+    }
+
+    function renderTimeNav() {
+        // Hide every time-nav strip when the user has set an explicit date
+        // filter — the arrows only make sense for the auto-chosen window.
+        var hasDates = !!(state.f_date_from || state.f_date_to);
+        document.querySelectorAll('.anl-time-nav').forEach(function (el) {
+            var group = el.dataset.tnGroup; // 'month' or 'heat'
+            // A chart drilled into one month gets its own month-by-month
+            // arrows (chart-local); the others keep the shared year window.
+            var which = el.dataset.tnChart;
+            var drill = which === 'month' ? _monthDrill : (which === 'sub' ? _subDrill : null);
+            if (drill && drill.year !== undefined) {
+                _renderMonthNav(el, drill, which);
+                return;
+            }
+            if (hasDates) {
+                el.classList.remove('visible');
+                el.innerHTML = '';
+                return;
+            }
+            var hasPrev = !!state[group + '_has_prev'];
+            var hasNext = !!state[group + '_has_next'];
+            var label = _tnLabel(group);
+            el.innerHTML =
+                '<button type="button" class="anl-tn-arrow'
+                + (hasPrev ? ' has-data' : '')
+                + '" data-tn-dir="prev"'
+                + (hasPrev ? '' : ' disabled')
+                + ' title="' + LBL_TN_PREV + '">'
+                + '<span class="material-icons-round" style="font-size:14px;">chevron_left</span>'
+                + '</button>'
+                + '<span class="anl-tn-label">' + esc(label) + '</span>'
+                + '<button type="button" class="anl-tn-arrow'
+                + (hasNext ? ' has-data' : '')
+                + '" data-tn-dir="next"'
+                + (hasNext ? '' : ' disabled')
+                + ' title="' + LBL_TN_NEXT + '">'
+                + '<span class="material-icons-round" style="font-size:14px;">chevron_right</span>'
+                + '</button>';
+            el.classList.add('visible');
+            // Wire click → bump the shared offset and refetch; every chart
+            // group shifts in lockstep (one global window).
+            el.querySelectorAll('[data-tn-dir]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    if (btn.disabled) return;
+                    var cur = parseInt(document.getElementById('fldTimeOffset').value, 10) || 0;
+                    var delta = btn.dataset.tnDir === 'prev' ? -1 : +1;
+                    document.getElementById('fldTimeOffset').value = String(cur + delta);
+                    document.getElementById('fldPage').value = 1;
+                    fireFilterChange(true);
+                });
+            });
+        });
+    }
+    function _renderMonthNav(el, drill, which) {
+        var label = new Date(drill.year, drill.month, 1)
+            .toLocaleDateString(UI_LOCALE, { month: 'long', year: 'numeric' });
+        var now = new Date();
+        var hasNext = drill.year < now.getFullYear()
+            || (drill.year === now.getFullYear() && drill.month < now.getMonth());
+        el.innerHTML =
+            '<button type="button" class="anl-tn-arrow" data-tn-step="-1" title="' + LBL_TN_PREV_MONTH + '">'
+            + '<span class="material-icons-round" style="font-size:14px;">chevron_left</span></button>'
+            + '<span class="anl-tn-label">' + esc(label) + '</span>'
+            + '<button type="button" class="anl-tn-arrow" data-tn-step="1"' + (hasNext ? '' : ' disabled')
+            + ' title="' + LBL_TN_NEXT_MONTH + '">'
+            + '<span class="material-icons-round" style="font-size:14px;">chevron_right</span></button>';
+        el.classList.add('visible');
+        el.querySelectorAll('[data-tn-step]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                if (btn.disabled) return;
+                _drillFetch(drill.year, drill.month + parseInt(btn.dataset.tnStep, 10), which);
+            });
+        });
+    }
+    function _tnLabel(group) {
+        try {
+            if (group === 'month') {
+                var k0 = state.month_window_from, k1 = state.month_window_to;
+                if (!k0 || !k1) return '';
+                var y0 = parseInt(k0.slice(0,4), 10), m0 = parseInt(k0.slice(5,7), 10) - 1;
+                var y1 = parseInt(k1.slice(0,4), 10), m1 = parseInt(k1.slice(5,7), 10) - 1;
+                var d0 = new Date(y0, m0, 1), d1 = new Date(y1, m1, 1);
+                return d0.toLocaleDateString(UI_LOCALE, { month: 'short', year: 'numeric' })
+                     + ' – '
+                     + d1.toLocaleDateString(UI_LOCALE, { month: 'short', year: 'numeric' });
+            } else {
+                var r = state.heatmap_range || [];
+                if (!r.length) return '';
+                var a = new Date(r[0] + 'T00:00:00'), b = new Date(r[1] + 'T00:00:00');
+                return a.toLocaleDateString(UI_LOCALE, { month: 'short', year: 'numeric' })
+                     + ' – '
+                     + b.toLocaleDateString(UI_LOCALE, { month: 'short', year: 'numeric' });
+            }
+        } catch (e) { return ''; }
+    }
+
+    if (!ANALYTICS_DEFERRED) renderAll();
+
+    // ── Live-filter machinery ────────────────────────────────────────────
+    var form     = document.getElementById('anlForm');
+    var spinner  = document.getElementById('anlSpinner');
+    var kpiSec   = document.getElementById('kpiSection');
+    var r1       = document.getElementById('chartsRow1');
+    var r2       = document.getElementById('chartsRow2');
+    var hmCard   = document.getElementById('heatmapCard');
+    var awCard   = document.getElementById('awardedCard');
+
+    function currentParams(overrides) {
+        var fd = new FormData(form);
+        var params = new URLSearchParams();
+        for (var pair of fd.entries()) {
+            if (pair[1]) params.append(pair[0], pair[1]);   // append: city can repeat
+        }
+        if (overrides) {
+            Object.keys(overrides).forEach(function (k) {
+                if (overrides[k]) params.set(k, overrides[k]); else params.delete(k);
+            });
+        }
+        return params;
+    }
+
+    // Loading state: KPI shimmer bars, a shimmer + spinner layer on every
+    // chart card and the table, skeleton rows when the table is still empty.
+    function _loadingTargets() {
+        return [kpiSec, awCard, hmCard, document.querySelector('#breakdownCard .anl-tbl-wrap')]
+            .concat(Array.prototype.slice.call(document.querySelectorAll('#chartsRow1 > .card, #chartsRow2 > .card')));
+    }
+    function setTableLoading(on) {
+        var wrap = document.querySelector('#breakdownCard .anl-tbl-wrap');
+        if (wrap) { wrap.classList.toggle('anl-loading', on); wrap.setAttribute('aria-busy', on ? 'true' : 'false'); }
+        document.getElementById('rowCountPill').classList.toggle('anl-loading-pill', on);
+        var body = document.getElementById('breakdownBody');
+        if (on && body && !body.children.length) {
+            var row = '<tr class="anl-skel-row">'
+                + '<td><span class="anl-skel" style="width:110px;"></span></td>'
+                + '<td><span class="anl-skel" style="width:70%;"></span></td>'
+                + '<td><span class="anl-skel" style="width:80%;"></span></td>'
+                + '<td class="num"><span class="anl-skel" style="width:24px;"></span></td>'
+                + '<td class="num"><span class="anl-skel" style="width:44px;"></span></td>'
+                + '<td class="num"><span class="anl-skel" style="width:36px;"></span></td></tr>';
+            body.innerHTML = new Array(8).join(row);
+            document.getElementById('breakdownEmpty').style.display = 'none';
+        }
+        if (!on && body) {
+            // Request failed before renderBreakdown ran: don't leave placeholders behind.
+            body.querySelectorAll('.anl-skel-row').forEach(function (r) { r.remove(); });
+        }
+    }
+    function setStale(on) {
+        _loadingTargets().forEach(function (el) {
+            if (!el) return;
+            el.classList.toggle('anl-loading', on);
+            el.setAttribute('aria-busy', on ? 'true' : 'false');
+        });
+        setTableLoading(on);
+        spinner.classList.toggle('on', on);
+    }
+
+    var fetchToken = 0;
+    function doFetch() {
+        // Any main-filter change invalidates the account drill (its data was
+        // computed for the previous filter and would mislead now).
+        _acctDrill = [];
+        _monthDrill = null;
+        _subDrill = null;
+        var params = currentParams();
+        var qs = params.toString();
+        var newUrl = window.location.pathname + (qs ? '?' + qs : '');
+        window.history.replaceState(null, '', newUrl);
+        updateExportLinks();
+
+        setStale(true);
+        renderChips();   // chips come from the form itself: show them right away
+        var myToken = ++fetchToken;
+        var tableToken = ++bdToken;
+        var pending = Object.keys(SECTIONS).length + 1;
+        function oneDone() {
+            if (--pending === 0 && myToken === fetchToken) spinner.classList.remove('on');
+        }
+        // Progressive loading: one small request per section, in page order.
+        // Each card renders (and leaves its loading state) as soon as its own
+        // data arrives instead of waiting for the slowest chart.
+        Object.keys(SECTIONS).forEach(function (name) {
+            var sec = SECTIONS[name];
+            fetch(DATA_URL + '?' + qs + (qs ? '&' : '') + 'section=' + name,
+                  { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+                .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+                .then(function (data) {
+                    if (myToken !== fetchToken) return;
+                    Object.assign(state, data);
+                    sec.render();
+                    sec.cards().forEach(function (el) { setCardLoading(el, false); });
+                })
+                .catch(function () {
+                    if (myToken === fetchToken) sec.cards().forEach(function (el) { setCardLoading(el, false); });
+                })
+                .then(oneDone);
+        });
+        fetch(BREAKDOWN_URL + '?' + qs, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+            .then(function (data) {
+                if (tableToken !== bdToken) return;
+                Object.assign(state, data);
+                renderBreakdown();
+                setTableLoading(false);
+            })
+            .catch(function () { if (tableToken === bdToken) setTableLoading(false); })
+            .then(oneDone);
+    }
+
+    // Dashboard sections: what each one redraws and which cards it unlocks.
+    var SECTIONS = {
+        kpis:     { render: function () { renderKPIs(); },
+                    cards: function () { return [kpiSec]; } },
+        heat:     { render: function () { renderAwarded(); renderHeat(); renderScopeNote(); renderCtxSub(); renderTimeNav(); },
+                    cards: function () { return [awCard, hmCard]; } },
+        timeline: { render: function () { renderMonth(); renderSub(); renderDrillState(); renderTimeNav(); },
+                    cards: function () { return [_chartCard('monthlyChart'), _chartCard('submitChart')]; } },
+        products: { render: function () { renderProd(); },
+                    cards: function () { return [_chartCard('productsChart')]; } },
+        accounts: { render: function () { renderAcct(); renderDrillState(); },
+                    cards: function () { return [_chartCard('accountsChart')]; } }
+    };
+    function _chartCard(id) { return document.getElementById(id).closest('.card'); }
+
+    // Export menu links mirror the table: every filter + mode + search
+    // (pagination and chart-only params are irrelevant to a full export).
+    function updateExportLinks() {
+        var p = currentParams();
+        ['page', 'page_size', 'metric', 'time_offset'].forEach(function (k) { p.delete(k); });
+        p.set('group', document.getElementById('fldGroup').value || 'account_product');
+        var qs = p.toString();
+        document.querySelectorAll('#exportMenu [data-export]').forEach(function (a) {
+            a.href = a.href.split('?')[0] + (qs ? '?' + qs : '');
+        });
+    }
+    (function () {
+        var btn = document.getElementById('exportBtn');
+        var menu = document.getElementById('exportMenu');
+        function close() { menu.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+        btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            updateExportLinks();
+            var open = !menu.classList.contains('open');
+            menu.classList.toggle('open', open);
+            btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+        menu.addEventListener('click', function () { setTimeout(close, 0); });
+        document.addEventListener('click', function (e) { if (!menu.contains(e.target) && e.target !== btn) close(); });
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    })();
+
+    // Table-only refresh (page, page size, search, mode). Charts and KPIs
+    // don't depend on these, so only the breakdown endpoint is called.
+    var bdToken = 0;
+    function fetchBreakdown() {
+        var params = currentParams();
+        var qs = params.toString();
+        window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
+        updateExportLinks();
+        setTableLoading(true);
+        var myToken = ++bdToken;
+        fetch(BREAKDOWN_URL + '?' + qs, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (myToken !== bdToken) return;
+                Object.assign(state, data);
+                document.getElementById('fldPage').value = state.breakdown_page;
+                renderBreakdown();
+                setTableLoading(false);
+            })
+            .catch(function () { if (myToken === bdToken) setTableLoading(false); });
+    }
+
+    var debounceTimer = null;
+    function fireFilterChange(immediate) {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (immediate) { doFetch(); return; }
+        debounceTimer = setTimeout(doFetch, 300);
+    }
+
+    // ── Searchable combobox ──────────────────────────────────────────────
+    // setupCombo(name, preFilter?) — preFilter(opt) → false hides the option
+    // regardless of search text (used for Account→Contract chaining).
+    var _combos = {};
+    function setupCombo(name, preFilter) {
+        var wrap   = document.querySelector('[data-combo="' + name + '"]');
+        if (!wrap) return;
+        var input  = wrap.querySelector('.anl-combo-input');
+        var hidden = wrap.querySelector('input[type=hidden]');
+        var list   = wrap.querySelector('.anl-combo-list');
+        var clear  = wrap.querySelector('[data-combo-clear]');
+
+        function labelFor(value) {
+            if (!value) return '';
+            var opt = list.querySelector('.anl-combo-opt[data-value="' + CSS.escape(value) + '"]');
+            return opt ? (opt.dataset.label || '') : value;
+        }
+        function syncLabel() {
+            var v = hidden.value;
+            input.value = labelFor(v);
+            input.classList.toggle('selected', !!v);
+            wrap.classList.toggle('has-value', !!v);
+            list.querySelectorAll('.anl-combo-opt').forEach(function (o) {
+                o.classList.toggle('selected', o.dataset.value === v);
+            });
+        }
+        function openList() { list.classList.add('open'); filterList(''); input.select(); }
+        function closeList() { list.classList.remove('open'); syncLabel(); }
+        function filterList(q) {
+            q = (q || '').toLowerCase().trim();
+            list.querySelectorAll('.anl-combo-opt').forEach(function (o) {
+                var searchOk = !q || (o.dataset.search || '').indexOf(q) !== -1;
+                var passPre  = !preFilter || preFilter(o);
+                o.classList.toggle('hidden', !searchOk || !passPre);
+            });
+        }
+        function pick(opt) {
+            hidden.value = opt.dataset.value;
+            closeList();
+            hidden.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        input.addEventListener('focus', openList);
+        // Typing must only filter: openList() would re-select the text and the
+        // next keystroke would replace it (only the last letter remained).
+        input.addEventListener('input', function () { list.classList.add('open'); filterList(input.value); });
+        input.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') { closeList(); input.blur(); }
+            else if (e.key === 'Enter') {
+                e.preventDefault();
+                var first = list.querySelector('.anl-combo-opt:not(.hidden)');
+                if (first) pick(first);
+            }
+        });
+        list.addEventListener('mousedown', function (e) {
+            var opt = e.target.closest('.anl-combo-opt');
+            if (opt && !opt.classList.contains('hidden')) { e.preventDefault(); pick(opt); }
+        });
+        if (clear) clear.addEventListener('click', function (e) {
+            e.stopPropagation();
+            hidden.value = '';
+            syncLabel();
+            hidden.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        document.addEventListener('click', function (e) {
+            if (!wrap.contains(e.target)) closeList();
+        });
+
+        var api = {
+            reapply: function () {
+                filterList(input.value);
+                if (hidden.value) {
+                    var sel = list.querySelector('.anl-combo-opt[data-value="' + CSS.escape(hidden.value) + '"]');
+                    if (sel && sel.classList.contains('hidden')) {
+                        hidden.value = '';
+                        syncLabel();
+                        hidden.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                }
+            },
+            syncLabel: syncLabel
+        };
+        _combos[name] = api;
+        syncLabel();
+    }
+
+    // ── City multi-select (first filter; narrows account → contract → product)
+    // Values travel as repeated params: ?city=Casablanca&city=Rabat
+    function _normCity(s) { return (s || '').toLowerCase().replace(/\s+/g, ''); }
+    function _selectedCities() {
+        return Array.prototype.map.call(document.querySelectorAll('#cityInputs input'),
+            function (i) { return (i.value || '').trim(); }).filter(Boolean);
+    }
+    function _citySet() {
+        var set = {};
+        _selectedCities().forEach(function (c) { set[_normCity(c)] = true; });
+        return set;
+    }
+    function _hasCities() { return _selectedCities().length > 0; }
+    function _cityAccountIds() {
+        var set = _citySet(), ids = {};
+        document.querySelectorAll('#comboAccountList .anl-combo-opt[data-city]').forEach(function (o) {
+            if (set[o.dataset.city]) ids[o.dataset.value] = true;
+        });
+        return ids;
+    }
+    var _cityApi = null;
+    (function () {
+        var wrap   = document.querySelector('[data-multi="city"]');
+        if (!wrap) return;
+        var input  = wrap.querySelector('.anl-combo-input');
+        var hidden = document.getElementById('fldCity');
+        var list   = wrap.querySelector('.anl-combo-list');
+        var clear  = wrap.querySelector('[data-multi-clear]');
+
+        function isOpen() { return list.classList.contains('open'); }
+        function syncLabel() {
+            var sel = _selectedCities();
+            var keys = sel.map(_normCity);
+            list.querySelectorAll('.anl-multi-opt').forEach(function (o) {
+                o.classList.toggle('selected', keys.indexOf(_normCity(o.dataset.value)) !== -1);
+            });
+            wrap.classList.toggle('has-value', sel.length > 0);
+            if (isOpen()) return;   // keep the user's search text while picking
+            input.value = sel.length === 0 ? '' : (sel.length <= 2 ? sel.join(', ') : sel.length + ' ' + LBL_CITIES);
+            input.classList.toggle('selected', sel.length > 0);
+        }
+        function filterList(q) {
+            q = (q || '').toLowerCase().trim();
+            list.querySelectorAll('.anl-multi-opt').forEach(function (o) {
+                o.classList.toggle('hidden', !!q && (o.dataset.search || '').indexOf(q) === -1);
+            });
+        }
+        function openList() { list.classList.add('open'); input.value = ''; input.classList.remove('selected'); filterList(''); }
+        function closeList() { list.classList.remove('open'); syncLabel(); }
+        function commit(values) {
+            var box = document.getElementById('cityInputs');
+            box.innerHTML = '';
+            values.forEach(function (v) {
+                var i = document.createElement('input');
+                i.type = 'hidden'; i.name = 'city'; i.value = v;
+                box.appendChild(i);
+            });
+            syncLabel();
+            onCityChange();
+            // 'input' + data-debounce: several quick ticks → one refetch.
+            hidden.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        function toggle(value) {
+            var sel = _selectedCities();
+            var i = sel.map(_normCity).indexOf(_normCity(value));
+            if (i === -1) sel.push(value); else sel.splice(i, 1);
+            commit(sel);
+        }
+
+        input.addEventListener('focus', openList);
+        input.addEventListener('input', function () { list.classList.add('open'); filterList(input.value); });
+        input.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') { closeList(); input.blur(); }
+            else if (e.key === 'Enter') {
+                e.preventDefault();
+                var first = list.querySelector('.anl-multi-opt:not(.hidden)');
+                if (first) toggle(first.dataset.value);
+            }
+        });
+        list.addEventListener('mousedown', function (e) {
+            var opt = e.target.closest('.anl-multi-opt');
+            if (!opt) return;
+            e.preventDefault();          // keep focus in the input → list stays open
+            toggle(opt.dataset.value);
+        });
+        if (clear) clear.addEventListener('click', function (e) { e.stopPropagation(); commit([]); });
+        document.addEventListener('click', function (e) { if (!wrap.contains(e.target) && isOpen()) closeList(); });
+
+        _cityApi = { clear: function () { commit([]); }, sync: syncLabel };
+        syncLabel();
+    })();
+    function onCityChange() {
+        if (_combos.account)  _combos.account.reapply();
+        if (_combos.contract) _combos.contract.reapply();
+        if (_combos.product)  _combos.product.reapply();
+    }
+
+    // ── Account ⇄ Contract chaining ──────────────────────────────────────
+    var _accountFilter = '';
+    setupCombo('account', function (opt) {
+        if (!opt.dataset.value) return true; // placeholder stays visible
+        return !_hasCities() || !!_citySet()[opt.dataset.city || ''];
+    });
+    setupCombo('contract', function (opt) {
+        if (!opt.dataset.value) return true; // placeholder stays visible
+        if (_accountFilter) return (opt.dataset.account || '') === _accountFilter;
+        return !_hasCities() || !!_citySet()[opt.dataset.city || ''];
+    });
+
+    // ── Active-only toggle (Active | All segmented control) ──────────────
+    // When "Active" is selected, the Contract dropdown is locked (not
+    // clickable) and the backend narrows to Contract.STATUS_ACTIVE.
+    function applyActiveOnlyLock() {
+        var on = document.getElementById('fldActiveOnly').value === '1';
+        var wrap = document.querySelector('[data-combo="contract"]');
+        if (wrap) wrap.classList.toggle('locked', on);
+        var input = document.getElementById('comboContractInput');
+        if (input) {
+            input.placeholder = on
+                ? '{% trans "All active contracts" %}'
+                : '{% trans "All contracts" %}';
+        }
+    }
+    document.querySelectorAll('.anl-ao-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var v = btn.dataset.ao;  // "1" or "0"
+            var h = document.getElementById('fldActiveOnly');
+            if (h.value === v) return;
+            h.value = v;
+            document.querySelectorAll('.anl-ao-btn').forEach(function (b) {
+                var on = b.dataset.ao === v;
+                b.classList.toggle('active', on);
+                b.setAttribute('aria-pressed', on ? 'true' : 'false');
+            });
+            // Flipping to "Active" while the currently-picked contract is
+            // inactive would leave the dropdown pointing at a contract the
+            // filter has just excluded — clear it so the user isn't stuck
+            // on a locked dropdown showing an inactive pick.
+            if (v === '1') {
+                var ch = document.getElementById('fldContract');
+                if (ch.value) {
+                    var picked = document.querySelector(
+                        '#comboContractList .anl-combo-opt[data-value="' + CSS.escape(ch.value) + '"]');
+                    if (picked && picked.dataset.status === 'inactive') {
+                        ch.value = '';
+                        if (_combos.contract) _combos.contract.syncLabel();
+                    }
+                }
+            }
+            applyActiveOnlyLock();
+            // Fire the hidden input's change so the existing data-fire
+            // wiring picks it up (reset page, refetch).
+            h.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+    });
+    applyActiveOnlyLock();
+    // Product combo narrows by Account/Contract selection via preFilter:
+    //   · placeholder always visible
+    //   · if a contract is picked → show only products in that contract
+    //   · else if an account is picked → show only products in that account's contracts
+    setupCombo('product', function (opt) {
+        if (!opt.dataset.value) return true;
+        var contractId = document.getElementById('fldContract').value;
+        var accountId  = document.getElementById('fldAccount').value;
+        if (contractId) {
+            var cs = (opt.dataset.contracts || '').split(',').filter(Boolean);
+            return cs.indexOf(contractId) !== -1;
+        }
+        if (accountId) {
+            var as = (opt.dataset.accounts || '').split(',').filter(Boolean);
+            return as.indexOf(accountId) !== -1;
+        }
+        if (_hasCities()) {
+            var inCity = _cityAccountIds();
+            return (opt.dataset.accounts || '').split(',').some(function (a) { return inCity[a]; });
+        }
+        return true;
+    });
+
+    document.getElementById('fldAccount').addEventListener('change', function (e) {
+        _accountFilter = e.target.value || '';
+        if (_combos.contract) _combos.contract.reapply();
+        if (_combos.product)  _combos.product.reapply();
+    });
+    document.getElementById('fldContract').addEventListener('change', function () {
+        if (_combos.product) _combos.product.reapply();
+    });
+    document.getElementById('fldContract').addEventListener('change', function (e) {
+        var v = e.target.value;
+        if (!v) return;
+        var list = document.querySelector('[data-combo="contract"] .anl-combo-list');
+        var opt  = list.querySelector('.anl-combo-opt[data-value="' + CSS.escape(v) + '"]');
+        if (opt && opt.dataset.account) {
+            var acc = document.getElementById('fldAccount');
+            if (acc.value !== opt.dataset.account) {
+                acc.value = opt.dataset.account;
+                _accountFilter = opt.dataset.account;
+                if (_combos.account) _combos.account.syncLabel();
+                if (_combos.contract) _combos.contract.reapply();
+            }
+        }
+    });
+    _accountFilter = document.getElementById('fldAccount').value || '';
+    if (_hasCities() && _combos.account) _combos.account.reapply();
+    if (_combos.contract) _combos.contract.reapply();
+    if (_hasCities() && _combos.product) _combos.product.reapply();
+
+    form.querySelectorAll('[data-fire]').forEach(function (el) {
+        var isDebounced = el.hasAttribute('data-debounce');
+        el.addEventListener(isDebounced ? 'input' : 'change', function () {
+            document.getElementById('fldPage').value = 1;
+            // Main-filter change invalidates the time-nav offset (it only
+            // makes sense relative to the "no filter" default window).
+            document.getElementById('fldTimeOffset').value = '0';
+            fireFilterChange(!isDebounced);
+        });
+    });
+
+    // ── Breakdown table controls ─────────────────────────────────────────
+    document.querySelectorAll('.anl-mode-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var mode = btn.dataset.bdMode || 'account_product';
+            document.getElementById('fldGroup').value = mode;
+            document.getElementById('fldPage').value = 1;
+            fetchBreakdown();
+        });
+    });
+    (function () {
+        var s = document.getElementById('tblSearch');
+        if (!s) return;
+        var t = null;
+        s.addEventListener('input', function () {
+            clearTimeout(t);
+            t = setTimeout(function () {
+                document.getElementById('fldTblQ').value = s.value || '';
+                document.getElementById('fldPage').value = 1;
+                fetchBreakdown();
+            }, 250);
+        });
+    })();
+    (function () {
+        var sel = document.getElementById('pgSize');
+        if (!sel) return;
+        sel.addEventListener('change', function () {
+            document.getElementById('fldPageSize').value = sel.value;
+            document.getElementById('fldPage').value = 1;
+            fetchBreakdown();
+        });
+    })();
+    document.getElementById('pgPrev').addEventListener('click', function () {
+        var p = parseInt(document.getElementById('fldPage').value, 10) || 1;
+        if (p <= 1) return;
+        document.getElementById('fldPage').value = p - 1;
+        fetchBreakdown();
+    });
+    document.getElementById('pgNext').addEventListener('click', function () {
+        var p = parseInt(document.getElementById('fldPage').value, 10) || 1;
+        if (p >= state.breakdown_pages) return;
+        document.getElementById('fldPage').value = p + 1;
+        fetchBreakdown();
+    });
+
+    // Date pickers: enforce from ≤ to by cross-linking min/max
+    (function () {
+        var fromEl = document.getElementById('fldDateFrom');
+        var toEl   = document.getElementById('fldDateTo');
+        function sync() {
+            toEl.min   = fromEl.value || '';
+            fromEl.max = toEl.value   || '';
+        }
+        fromEl.addEventListener('change', sync);
+        toEl.addEventListener('change', sync);
+        sync();
+    })();
+
+    function fmt(d) {
+        // Build the YYYY-MM-DD string from LOCAL date parts. toISOString()
+        // would convert to UTC first — in a +01 timezone, "May 1 00:00 local"
+        // becomes "April 30 23:00 UTC" → wrong drill target.
+        var y  = d.getFullYear();
+        var m  = String(d.getMonth() + 1).padStart(2, '0');
+        var dd = String(d.getDate()).padStart(2, '0');
+        return y + '-' + m + '-' + dd;
+    }
+    document.querySelectorAll('[data-quick]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var from = document.getElementById('fldDateFrom');
+            var to   = document.getElementById('fldDateTo');
+            var now  = new Date();
+            var preset = btn.dataset.quick;
+            if (preset === 'clear')      { from.value = ''; to.value = ''; }
+            else if (preset === 'today') { var d = fmt(now); from.value = d; to.value = d; }
+            else if (preset === 'yesterday') { var y = new Date(now); y.setDate(y.getDate()-1); var ys = fmt(y); from.value = ys; to.value = ys; }
+            else if (preset === 'week')  { var d2 = new Date(now); var day = d2.getDay()||7; d2.setDate(d2.getDate()-(day-1)); from.value = fmt(d2); to.value = fmt(now); }
+            else if (preset === 'month') { var d3 = new Date(now.getFullYear(), now.getMonth(), 1); from.value = fmt(d3); to.value = fmt(now); }
+            else if (preset === 'year') {
+                from.value = now.getFullYear() + '-01-01';
+                to.value   = now.getFullYear() + '-12-31';
+            }
+            document.querySelectorAll('[data-quick]').forEach(function (b) { b.classList.toggle('active', b === btn && preset !== 'clear'); });
+            document.getElementById('fldPage').value = 1;
+            fireFilterChange(true);
+        });
+    });
+
+    // Drill-up buttons restore the chart's own view (chart-local; no filter change).
+    document.getElementById('drillUpBtn').addEventListener('click', monthChartDrillUp);
+    document.getElementById('subDrillUpBtn').addEventListener('click', subChartDrillUp);
+
+    // Sort
+    document.querySelectorAll('.anl-tbl th.sortable').forEach(function (th) {
+        th.addEventListener('click', function () {
+            document.getElementById('fldSort').value = th.dataset.sortcol;
+            fireFilterChange(true);
+        });
+    });
+
+    // Top Products treemap: a tile click zooms into it (ECharts zoomToNode);
+    // the reset button appears and redraws the full view.
+    prodChart.on('click', function (p) {
+        if (p && p.componentType === 'series' && p.data) {
+            document.getElementById('prodResetBtn').style.display = 'inline-flex';
+        }
+    });
+    document.getElementById('prodResetBtn').addEventListener('click', renderProd);
+
+    // Metric toggle for Top Products
+    document.querySelectorAll('[data-metric]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var m = btn.dataset.metric;
+            document.getElementById('fldMetric').value = m;
+            state.product_metric = m;
+            document.querySelectorAll('[data-metric]').forEach(function (b) { b.classList.toggle('active', b.dataset.metric === m); });
+            // Local re-render if we already have the three sets, else fetch
+            if (state.chart_top_products && state.chart_top_products[m]) {
+                renderProd();
+                // Still update URL so share link reflects metric
+                var p = currentParams(); window.history.replaceState(null, '', window.location.pathname + '?' + p.toString());
+            } else {
+                fireFilterChange(true);
+            }
+        });
+    });
+
+    // (Breakdown table was removed — CSV/XLSX export links in the chips row
+    // still work via the existing analytics_export_csv / analytics_export_xlsx
+    // view endpoints.)
+    // Reset is handled by the "Clear all" chip (see renderChips)
+
+    // ── Chart drill-down clicks ─────────────────────────────────────────
+    // ── Chart-local drill (per chart, independent of the global filter) ──
+    // _monthDrill / _subDrill hold the drilled dataset for each chart; when
+    // null the chart falls back to the shared state arrays. Fetching for a
+    // specific drill only updates that chart.
+    var _monthDrill = null;
+    var _subDrill   = null;
+    // Stack of drill frames for Points-per-Account. Empty = top (aggregate).
+    //   Frame 1: {level:1, accountId, accountName, lbls, data, ids:contractIds}
+    //   Frame 2: {level:2, contractId, contractTitle, lbls, data, ids:productIds}
+    var _acctDrill  = [];
+    function _acctTop() { return (_acctDrill && _acctDrill.length) ? _acctDrill[_acctDrill.length - 1] : null; }
+    // Loading effect on one card only (chart-local drills don't touch the rest).
+    function setCardLoading(card, on) {
+        if (!card) return;
+        card.classList.toggle('anl-loading', on);
+        card.setAttribute('aria-busy', on ? 'true' : 'false');
+    }
+    var _drillTokens = { month: 0, sub: 0 };
+    function _drillFetch(year, month, which) {
+        var d0 = new Date(year, month, 1);          // normalises month -1 / 12
+        year = d0.getFullYear(); month = d0.getMonth();
+        var from = fmt(d0);
+        var to   = fmt(new Date(year, month + 1, 0));
+        var params = currentParams();
+        params.set('date_from', from);
+        params.set('date_to',   to);
+        params.set('section', 'timeline');   // a drill only needs that chart's data
+        var card = document.getElementById(which === 'month' ? 'monthlyChart' : 'submitChart').closest('.card');
+        setCardLoading(card, true);
+        var myToken = ++_drillTokens[which];
+        fetch(DATA_URL + '?' + params.toString(), {
+            credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        }).then(function (r) { return r.json(); }).then(function (d) {
+            if (myToken !== _drillTokens[which]) return;
+            if (which === 'month') {
+                _monthDrill = {
+                    year: year, month: month,
+                    lbls:  d.chart_timeline_lbls,
+                    keys:  d.chart_timeline_keys,
+                    pts:   d.chart_timeline_pts,
+                    prods: d.chart_timeline_prods,
+                    gran:  d.chart_granularity
+                };
+                renderMonth();
+            } else {
+                _subDrill = {
+                    year: year, month: month,
+                    lbls: d.chart_timeline_lbls,
+                    keys: d.chart_timeline_keys,
+                    data: d.chart_submissions,
+                    gran: d.chart_granularity
+                };
+                renderSub();
+            }
+            renderDrillState(); renderTimeNav();
+            setCardLoading(card, false);
+        }).catch(function () { if (myToken === _drillTokens[which]) setCardLoading(card, false); });
+    }
+    function monthChartDrillUp() { _monthDrill = null; renderMonth(); renderDrillState(); renderTimeNav(); }
+    function subChartDrillUp()   { _subDrill   = null; renderSub();   renderDrillState(); renderTimeNav(); }
+    function acctChartDrillUp()  { _acctDrill.pop(); renderAcct(); renderDrillState(); }
+    function acctChartDrillHome(){ _acctDrill = []; renderAcct(); renderDrillState(); }
+
+    // Click a bar on the Points-per-X chart.
+    //   Level 0 (accounts)  → drill into that account's contracts
+    //   Level 1 (contracts) → drill into that contract's products
+    //   Level 2 (products)  → no further drill
+    acctChart.on('click', function (params) {
+        if (!params || params.componentType !== 'series') return;
+        var top = _acctTop();
+        var level = top ? top.level : 0;
+        if (level >= 2) return;
+
+        var ids  = top ? top.ids  : state.chart_acct_ids;
+        var lbls = top ? top.lbls : state.chart_acct_labels;
+        if (!ids || !ids.length) return;
+
+        // Bars are rendered reversed (slice().reverse()) — undo that.
+        var realIdx = (lbls.length - 1) - params.dataIndex;
+        var pk = ids[realIdx];
+        if (!pk) return;
+
+        var params2 = currentParams();
+        var url = (level === 0)
+            ? '{% url "control:analytics_account_contracts" 0 %}'.replace('/0/', '/' + pk + '/')
+            : '{% url "control:analytics_contract_products" 0 %}'.replace('/0/', '/' + pk + '/');
+
+        var acctCard = document.getElementById('accountsChart').closest('.card');
+        setCardLoading(acctCard, true);
+        fetch(url + '?' + params2.toString(),
+            { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } }
+        ).then(function (r) { return r.json(); }).then(function (d) {
+            if (level === 0) {
+                _acctDrill.push({
+                    level: 1, lbls: d.labels, data: d.data, ids: d.ids,
+                    accountName: d.account_name, accountCode: d.account_code
+                });
+            } else {
+                _acctDrill.push({
+                    level: 2, lbls: d.labels, data: d.data, ids: d.ids,
+                    contractTitle: d.contract_title, accountName: d.account_name
+                });
+            }
+            renderAcct(); renderDrillState();
+            setCardLoading(acctCard, false);
+        }).catch(function () { setCardLoading(acctCard, false); });
+    });
+    document.getElementById('acctDrillUpBtn').addEventListener('click', acctChartDrillUp);
+    document.getElementById('acctDrillHomeBtn').addEventListener('click', acctChartDrillHome);
+
+    function setFilterToMonth(year, month /* 0-indexed */) {
+        var from = fmt(new Date(year, month, 1));
+        var to   = fmt(new Date(year, month + 1, 0));
+        document.getElementById('fldDateFrom').value = from;
+        document.getElementById('fldDateTo').value   = to;
+        document.getElementById('fldPage').value = 1;
+        fireFilterChange(true);
+    }
+
+    // Chart-local drill (no filter change). Clicking a month bar in the
+    // Monthly Overview or Submission Frequency chart swaps that chart's
+    // data to the daily breakdown of the clicked month. The "Up" buttons
+    // (see renderDrillState) restore the previous view.
+    monthChart.on('click', function (p) {
+        if (p.dataIndex === undefined) return;
+        var curGran = (_monthDrill || state).gran || state.chart_granularity;
+        if (curGran !== 'month') return;
+        var key = (state.chart_timeline_keys || [])[p.dataIndex];
+        if (!key) return;
+        var parts = key.split('-');
+        if (parts.length !== 2) return;
+        _drillFetch(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 'month');
+    });
+    subChart.on('click', function (p) {
+        if (p.dataIndex === undefined) return;
+        var curGran = (_subDrill || state).gran || state.chart_granularity;
+        if (curGran !== 'month') return;
+        var key = (state.chart_timeline_keys || [])[p.dataIndex];
+        if (!key) return;
+        var parts = key.split('-');
+        if (parts.length !== 2) return;
+        _drillFetch(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 'sub');
+    });
+    function setFilterToDay(iso) {
+        document.getElementById('fldDateFrom').value = iso;
+        document.getElementById('fldDateTo').value   = iso;
+        document.getElementById('fldPage').value = 1;
+        fireFilterChange(true);
+    }
+    // Click a heatmap day → set the global filter to that single day.
+    heatChart.on('click', function (p) {
+        if (!p || !p.value || !p.value[0]) return;
+        setFilterToDay(p.value[0]);
+    });
+    // Click a heatmap month label (the "Oct", "Nov"… row above the cells) →
+    // set the filter to that whole month. ECharts calendar doesn't surface a
+    // native event for label clicks, so we listen on zrender and resolve the
+    // underlying date by nudging the click Y down into the cells.
+    // Heatmap: only fire the month-filter when the user actually clicked a
+    // month label (text node whose content is a month abbreviation). Empty
+    // cells, calendar gridlines, and whitespace do nothing.
+    heatChart.getZr().on('click', function (evt) {
+        var MONTH_ABBR = HEATMAP_MONTH_NAMES;
+        var isMonthLabel = false;
+        var el = evt.target;
+        for (var i = 0; i < 8 && el; i++) {
+            var txt = el && el.style && typeof el.style.text === 'string' ? el.style.text.trim() : '';
+            if (txt && MONTH_ABBR.indexOf(txt) !== -1) { isMonthLabel = true; break; }
+            el = el.parent;
+        }
+        if (!isMonthLabel) return;
+
+        var pt = [evt.offsetX, evt.offsetY];
+        var tsRaw;
+        try { tsRaw = heatChart.convertFromPixel({ calendarIndex: 0 }, pt); } catch (e) {}
+        if (tsRaw == null) return;
+        var ts = (typeof tsRaw === 'number') ? tsRaw : Date.parse(tsRaw);
+        if (!ts || isNaN(ts)) return;
+        var d = new Date(ts);
+        setFilterToMonth(d.getFullYear(), d.getMonth());
+    });
+    // Treemap click: do NOT change the filter — treemap tooltip is enough to
+    // inspect a product. (User-requested behavior.)
+    // Points-per-Account chart: read-only. (No click handler — user wants
+    // the account bar chart to inform, not drive filters.)
+
+    // ── Presets (localStorage) ──────────────────────────────────────────
+    var PRESET_KEY = 'wip_analytics_presets_v1';
+    function loadPresets() {
+        try { return JSON.parse(localStorage.getItem(PRESET_KEY) || '{}'); } catch (e) { return {}; }
+    }
+    function savePresets(obj) {
+        try { localStorage.setItem(PRESET_KEY, JSON.stringify(obj)); } catch (e) {}
+    }
+    // Custom preset dropdown panel: list rows with inline × delete
+    var presetBtn   = document.getElementById('anlPresetBtn');
+    var presetPanel = document.getElementById('anlPresetPanel');
+
+    function renderPresetPanel() {
+        var presets = loadPresets();
+        var names = Object.keys(presets).sort();
+        if (!names.length) {
+            presetPanel.innerHTML = '<div class="anl-preset-empty">{% trans "No presets saved yet. Use the Save button once you set some filters." %}</div>';
+            return;
+        }
+        presetPanel.innerHTML = names.map(function (n) {
+            return '<div class="anl-preset-row" data-name="' + esc(n) + '">'
+                 + '<span class="material-icons-round" style="font-size:16px; color:var(--accent); flex-shrink:0;">bookmark</span>'
+                 + '<span class="anl-preset-row-label" title="' + esc(n) + '">' + esc(n) + '</span>'
+                 + '<button type="button" class="anl-preset-row-del" data-del="' + esc(n) + '" title="{% trans "Delete this preset" %}">'
+                 + '<span class="material-icons-round" style="font-size:15px;">delete</span></button>'
+                 + '</div>';
+        }).join('');
+    }
+    function refreshPresetSelect() { renderPresetPanel(); }
+
+    presetBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        renderPresetPanel();
+        presetPanel.classList.toggle('open');
+    });
+    document.addEventListener('click', function (e) {
+        if (!presetPanel.contains(e.target) && e.target !== presetBtn && !presetBtn.contains(e.target)) {
+            presetPanel.classList.remove('open');
+        }
+    });
+    presetPanel.addEventListener('click', function (e) {
+        var delBtn = e.target.closest('[data-del]');
+        if (delBtn) {
+            var name = delBtn.dataset.del;
+            var presets = loadPresets();
+            if (presets[name] !== undefined) {
+                delete presets[name];
+                savePresets(presets);
+                renderPresetPanel();
+            }
+            return;
+        }
+        var row = e.target.closest('[data-name]');
+        if (row) {
+            var presets = loadPresets();
+            var qs = presets[row.dataset.name];
+            if (qs !== undefined) {
+                window.location.href = window.location.pathname + qs;
+            }
+        }
+    });
+    // ── Save-preset modal ───────────────────────────────────────────────
+    var spModal   = document.getElementById('savePresetModal');
+    var spInput   = document.getElementById('savePresetName');
+    var spWarn    = document.getElementById('savePresetWarn');
+    var spSummary = document.getElementById('savePresetSummary');
+
+    function currentFilterSummary() {
+        var _form = document.getElementById('anlForm');
+        var fd = new FormData(_form);
+        var parts = [];
+        var city = fd.getAll('city').join(', ');
+        var acc = fd.get('account');
+        var con = fd.get('contract');
+        var prod = (fd.get('product') || '').trim();
+        var from = fd.get('date_from');
+        var to   = fd.get('date_to');
+        if (city) parts.push('<b>' + LBL_CITY + ':</b> ' + esc(city));
+        if (acc)  parts.push('<b>{% trans "Account" %}:</b> ' + esc(acctLookup[acc] || acc));
+        if (con)  parts.push('<b>{% trans "Contract" %}:</b> ' + esc(contractLookup[con] || con));
+        // Only mention the toggle when it's set to "All" (the non-default).
+        if (fd.get('active_only') === '0') {
+            parts.push('<b>{% trans "Contracts" %}:</b> {% trans "all (incl. inactive)" %}');
+        }
+        if (prod) parts.push('<b>{% trans "Product" %}:</b> ' + esc(prod));
+        if (from && to) parts.push('<b>{% trans "Period" %}:</b> ' + esc(fmtDateLong(from)) + ' → ' + esc(fmtDateLong(to)));
+        else if (from)  parts.push('<b>{% trans "From" %}:</b> ' + esc(fmtDateLong(from)));
+        else if (to)    parts.push('<b>{% trans "Until" %}:</b> ' + esc(fmtDateLong(to)));
+        return parts.join('<br/>') || '{% trans "No filters set" %}';
+    }
+
+    function openSaveModal() {
+        spInput.value = '';
+        spSummary.innerHTML = currentFilterSummary();
+        // If the current filter set is identical to an already-saved preset,
+        spModal.classList.add('open');
+        updateSavePresetUI();          // compute initial button+warn state
+        setTimeout(function () { spInput.focus(); }, 50);
+    }
+    function closeSaveModal() { spModal.classList.remove('open'); }
+
+    document.getElementById('anlPresetSave').addEventListener('click', openSaveModal);
+    document.getElementById('savePresetClose').addEventListener('click', closeSaveModal);
+    document.getElementById('savePresetCancel').addEventListener('click', closeSaveModal);
+    spModal.addEventListener('click', function (e) { if (e.target === spModal) closeSaveModal(); });
+
+    spInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); document.getElementById('savePresetConfirm').click(); }
+    });
+
+    // The save button is reactive: its label (Save preset / Rename / Replace)
+    // and action are recomputed from the current input + preset state every
+    // time either changes. One click always does the right thing.
+    function _spDoSave(name, replaceName) {
+        var presets = loadPresets();
+        if (replaceName && replaceName !== name) delete presets[replaceName];
+        presets[name] = window.location.search || '';
+        savePresets(presets);
+        refreshPresetSelect();
+        closeSaveModal();
+    }
+    function _spSetButton(mode, name, otherName) {
+        // mode ∈ 'save' | 'rename' | 'replace' | 'noop'
+        var btn = document.getElementById('savePresetConfirm');
+        var defaultLabel = '{% trans "Save preset" %}';
+        if (mode === 'save') {
+            btn.textContent = defaultLabel;
+            btn.disabled = !name;
+            btn.style.background = ''; btn.style.color = ''; btn.style.borderColor = '';
+            btn.onclick = function () { if (name) _spDoSave(name); };
+        } else if (mode === 'rename') {
+            btn.textContent = '{% trans "Rename" %}';
+            btn.disabled = false;
+            btn.style.background = '#f59e0b'; btn.style.color = '#0f172a'; btn.style.borderColor = '#f59e0b';
+            btn.onclick = function () { _spDoSave(name, otherName); };
+        } else if (mode === 'replace') {
+            btn.textContent = '{% trans "Replace" %}';
+            btn.disabled = false;
+            btn.style.background = '#f59e0b'; btn.style.color = '#0f172a'; btn.style.borderColor = '#f59e0b';
+            btn.onclick = function () { _spDoSave(name); };
+        } else { // noop — already saved exactly as-is under this name
+            btn.textContent = defaultLabel;
+            btn.disabled = true;
+            btn.style.background = ''; btn.style.color = ''; btn.style.borderColor = '';
+            btn.onclick = null;
+        }
+    }
+    function _spSetWarn(message, color) {
+        if (!message) { spWarn.style.display = 'none'; return; }
+        spWarn.style.display = 'block';
+        spWarn.style.color = color || '#f59e0b';
+        var icon = color === '#60a5fa' ? 'info' : 'warning';
+        spWarn.innerHTML = '<span class="material-icons-round" style="font-size:14px; vertical-align:-3px;">' + icon + '</span> ' + message;
+    }
+    function updateSavePresetUI() {
+        var name = spInput.value.trim();
+        var current = window.location.search || '';
+        var presets = loadPresets();
+        var dupName = null;
+        Object.keys(presets).some(function (n) { if (presets[n] === current) { dupName = n; return true; } });
+
+        // 1. Name matches an existing preset (regardless of filter set)
+        if (name && presets[name] !== undefined) {
+            if (presets[name] === current) {
+                _spSetWarn(SP_MSG_NOOP, '#60a5fa');
+                _spSetButton('noop');
+            } else {
+                _spSetWarn(SP_MSG_NAME_PREFIX + ' <b>' + esc(name) + '</b> ' + SP_MSG_NAME_SUFFIX);
+                _spSetButton('replace', name);
+            }
+            return;
+        }
+        // 2. No name collision but same filter set already saved under a different name
+        if (dupName) {
+            if (name) {
+                _spSetWarn(SP_MSG_SAVED_AS + ' <b>' + esc(dupName)
+                    + '</b>. ' + SP_MSG_RENAME_TO + ' <b>' + esc(name) + '</b>.');
+                _spSetButton('rename', name, dupName);
+            } else {
+                _spSetWarn(SP_MSG_SAVED_AS_INFO + ' <b>' + esc(dupName) + '</b>.', '#60a5fa');
+                _spSetButton('save', '');
+            }
+            return;
+        }
+        // 3. Clean save
+        _spSetWarn('');
+        _spSetButton('save', name);
+    }
+    spInput.addEventListener('input', updateSavePresetUI);
+    renderPresetPanel();
+
+    // ── Product detail modal ────────────────────────────────────────────
+    function openProductModal(pk) {
+        var modal = document.getElementById('prodModal');
+        modal.classList.add('open');
+        var body = modal.querySelector('.anl-modal-body');
+        document.getElementById('prodModalTitle').textContent = '…';
+        document.getElementById('prodModalMeta').textContent  = '';
+        document.getElementById('prodModalAccTbl').querySelector('tbody').innerHTML = '';
+        if (!prodModalChart) {
+            prodModalChart = echarts.init(document.getElementById('prodModalChart'), null, { renderer: 'svg' });
+        }
+        prodModalChart.clear();
+        fetch(PRODUCT_URL_TMPL.replace('PK', pk), { credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                document.getElementById('prodModalTitle').textContent = d.designation + '  (' + d.code + ')';
+                document.getElementById('prodModalMeta').innerHTML =
+                    '<b>' + d.total_points.toLocaleString() + '</b> ' + LBL_POINTS
+                    + '  ·  <b>' + d.total_qty.toLocaleString() + '</b> qty'
+                    + (d.ppv !== null ? '  ·  PU: <b>' + d.ppv + '</b>' : '');
+                prodModalChart.setOption({
+                    tooltip: { trigger: 'axis' },
+                    grid: { left: 40, right: 20, bottom: 30, top: 20 },
+                    xAxis: { type: 'category', data: d.month_labels, axisLabel: { color: labelColor, fontSize: 10 } },
+                    yAxis: { type: 'value', splitLine: { lineStyle: { color: gridLine } }, axisLabel: { color: labelColor, fontSize: 10 } },
+                    series: [{ type: 'line', data: d.month_pts, smooth: true, areaStyle: { opacity: 0.2 }, itemStyle: { color: palette[0] }, lineStyle: { color: palette[0] } }]
+                }, true);
+                document.getElementById('prodModalAccTbl').querySelector('tbody').innerHTML =
+                    d.top_accounts.map(function (a) {
+                        return '<tr><td>' + esc(a.name) + ' <span class="anl-code-chip">' + esc(a.code) + '</span></td>'
+                            + '<td class="num">' + a.qty + '</td>'
+                            + '<td class="num"><span class="anl-pts">' + a.pts + '</span></td></tr>';
+                    }).join('') || '<tr><td colspan="3" style="text-align:center;color:var(--text-secondary);padding:20px;">—</td></tr>';
+            });
+    }
+    document.getElementById('prodModalClose').addEventListener('click', function () {
+        document.getElementById('prodModal').classList.remove('open');
+    });
+    document.getElementById('prodModal').addEventListener('click', function (e) {
+        if (e.target === this) this.classList.remove('open');
+    });
+
+    // Resize
+    window.addEventListener('resize', function () {
+        monthChart.resize(); prodChart.resize(); acctChart.resize();
+        subChart.resize(); heatChart.resize(); awardedChart.resize();
+        if (prodModalChart) prodModalChart.resize();
+    });
+
+    // Adapt the Points-Awarded x-axis labels on zoom: if the user zooms in
+    // to ≤ 31 visible days, switch to pure day-number labels (02, 03, 04…).
+    awardedChart.on('dataZoom', function () {
+        var raw = state.awarded_lbls || [];
+        if (!raw.length) return;
+        var opt = awardedChart.getOption();
+        var dz  = opt.dataZoom && opt.dataZoom[0];
+        if (!dz) return;
+        var startPct = dz.start || 0, endPct = dz.end || 100;
+        var visibleLen = Math.max(1, Math.round(raw.length * (endPct - startPct) / 100));
+        awardedChart.setOption({ xAxis: [{ axisLabel: awardedAxisLabel(visibleLen) }] });
+    });
+
+    // Heatmap is purely informational for now — click behavior intentionally
+    // disabled. (A proper per-day drill will be added once the data model
+    // around sale-date vs received-date is sorted out.)
+
+    // Theme-change observer: when the user flips light/dark via the sidebar
+    // toggle, the ECharts palette (built once at init time) stays stale. We
+    // watch the <html data-theme=".."> attribute and re-render all charts so
+    // colors, grid lines, labels, axis colors, etc. all pick up the new theme.
+    (function () {
+        var mo = new MutationObserver(function () {
+            isDark     = document.documentElement.dataset.theme !== 'light';
+            labelColor = isDark ? '#94a3b8' : '#64748b';
+            gridLine   = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+            axisLine   = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)';
+            // Dispose and re-init so background and all theme-dependent bits reset
+            [monthChart, prodChart, acctChart, subChart, heatChart, awardedChart].forEach(function (c) {
+                try { c.clear(); } catch (e) {}
+            });
+            renderAll();
+        });
+        mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    })();
+
+    // Page shell rendered without data: load KPIs, charts and table now.
+    if (ANALYTICS_DEFERRED) doFetch();
+})();
+</script>
+{% endblock %}

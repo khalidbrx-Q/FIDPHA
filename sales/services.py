@@ -21,47 +21,22 @@ Date validation rules:
   - sale_datetime date must be BEFORE today (no same-day or future sales)
 """
 
-import datetime
-
+from django.apps import apps
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
-
-from django.apps import apps
 
 from fidpha.models import Contract, Contract_Product
 from fidpha.services import get_active_contract
 from sales.models import Sale, SaleImport
 
-MAX_BATCH_SIZE = 50000
+_BATCH_LIMIT_CACHE_TTL = 30   # seconds — batch limit cached to avoid DB hit per submission
+MAX_BATCH_SIZE = 50000  # fallback default — overridden at runtime by SystemConfig.max_batch_size
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _response_from_existing_batch(batch_id: str) -> dict | None:
-    """Return the stored result for an already-processed batch, or None."""
-    rows = SaleImport.objects.filter(batch_id=batch_id)
-    if not rows.exists():
-        return None
-    total = rows.count()
-    rejected_rows = list(
-        rows.filter(status=SaleImport.STATUS_REJECTED)
-        .values_list("external_designation", "rejection_reason")
-    )
-    errors = [
-        {"index": i, "external_designation": ext, "reason": reason}
-        for i, (ext, reason) in enumerate(rejected_rows)
-    ]
-    return {
-        "batch_id": batch_id,
-        "received": total,
-        "accepted": total - len(rejected_rows),
-        "rejected": len(rejected_rows),
-        "errors":   errors,
-        "warnings": [],
-    }
-
 
 # ---------------------------------------------------------------------------
 # Custom exceptions
@@ -102,14 +77,15 @@ def submit_sales_batch(
         AccountNotFoundError:   If account_code doesn't match any account.
         ContractNotFoundError:  If account has no active contract.
     """
-    # Idempotency: if this batch_id was already processed, return stored result
-    existing = _response_from_existing_batch(batch_id)
-    if existing is not None:
-        return existing
-
-    if len(sales_data) > MAX_BATCH_SIZE:
+    effective_max = cache.get("sc:max_batch_size")
+    if effective_max is None:
+        SystemConfig = apps.get_model("control", "SystemConfig")
+        effective_max = SystemConfig.get().max_batch_size
+        cache.set("sc:max_batch_size", effective_max, _BATCH_LIMIT_CACHE_TTL)
+    # 0 means no limit; only enforce when a positive limit is configured
+    if effective_max > 0 and len(sales_data) > effective_max:
         raise BatchTooLargeError(
-            f"Batch too large. Max {MAX_BATCH_SIZE} rows per request, "
+            f"Batch too large. Max {effective_max} rows per request, "
             f"got {len(sales_data)}."
         )
 
@@ -158,6 +134,7 @@ def submit_sales_batch(
         imports_to_update = []
         errors            = []
         max_sale_dt       = None
+        seen_keys         = set()  # (external_designation, sale_datetime) within this batch
 
         for idx, (row, sale_import) in enumerate(zip(sales_data, created_imports)):
             ext = row.get("external_designation", "")
@@ -173,9 +150,15 @@ def submit_sales_batch(
             now      = timezone.now()
             today    = now.date()
             sale_date = sale_import.sale_datetime.date()
+            row_key   = (ext, sale_import.sale_datetime)
 
             if not cp:
                 rejection_reason = f"Product '{ext}' not found in active contract"
+
+            elif row_key in seen_keys:
+                rejection_reason = (
+                    "Duplicate row within batch: same product and sale_datetime already accepted"
+                )
 
             elif sale_date >= today:
                 rejection_reason = (
@@ -230,6 +213,7 @@ def submit_sales_batch(
                     "reason":               rejection_reason,
                 })
             else:
+                seen_keys.add(row_key)
                 sale_import.status = SaleImport.STATUS_ACCEPTED
                 sales_to_create.append(Sale(
                     sale_import=sale_import,

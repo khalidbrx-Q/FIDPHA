@@ -10,6 +10,7 @@ from django.contrib.auth.models import User
 from .models import UserProfile, Contract
 import secrets
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 
@@ -44,7 +45,7 @@ def custom_login(request):
                     if not account.pharmacy_portal:
                         request.session["login_error"] = "Your account does not have portal access."
                         return redirect("/portal/login/")
-                except:
+                except UserProfile.DoesNotExist:
                     request.session["login_error"] = "Your account is not linked to any pharmacy."
                     return redirect("/portal/login/")
 
@@ -85,7 +86,7 @@ def setup_profile(request):
 
     try:
         profile = request.user.profile
-    except:
+    except UserProfile.DoesNotExist:
         return redirect("/portal/login/")
 
     if request.method == "POST":
@@ -141,7 +142,7 @@ def portal_profile(request):
 
     try:
         profile = request.user.profile
-    except:
+    except UserProfile.DoesNotExist:
         return redirect("/portal/login/")
 
     if request.method == "POST":
@@ -203,35 +204,40 @@ def portal_profile_password(request):
 
         # verify current password
         if not request.user.check_password(current_password):
-            messages.error(request, "Current password is incorrect.")
+            messages.error(request, _("Current password is incorrect."))
+            return redirect("/portal/pharmacy/")
+
+        # new password must differ from current
+        if new_password == current_password:
+            messages.error(request, _("New password must be different from your current password."))
             return redirect("/portal/pharmacy/")
 
         # check new passwords match
         if new_password != confirm_password:
-            messages.error(request, "New passwords don't match.")
+            messages.error(request, _("New passwords don't match."))
             return redirect("/portal/pharmacy/")
 
         # validate strength
         if len(new_password) < 8:
-            messages.error(request, "Password must be at least 8 characters.")
+            messages.error(request, _("Password must be at least 8 characters."))
             return redirect("/portal/pharmacy/")
         if new_password.isdigit():
-            messages.error(request, "Password can't be entirely numeric.")
+            messages.error(request, _("Password can't be entirely numeric."))
             return redirect("/portal/pharmacy/")
         if not any(c.isupper() for c in new_password):
-            messages.error(request, "Password must contain at least one uppercase letter.")
+            messages.error(request, _("Password must contain at least one uppercase letter."))
             return redirect("/portal/pharmacy/")
         if not any(c.isdigit() for c in new_password):
-            messages.error(request, "Password must contain at least one number.")
+            messages.error(request, _("Password must contain at least one number."))
             return redirect("/portal/pharmacy/")
         if not any(c in "!@#$%^&*()_+-=[]{}|;':\",./<>?" for c in new_password):
-            messages.error(request, "Password must contain at least one special character.")
+            messages.error(request, _("Password must contain at least one special character."))
             return redirect("/portal/pharmacy/")
 
         request.user.set_password(new_password)
         request.user.save()
         login(request, request.user, backend='django.contrib.auth.backends.ModelBackend')
-        messages.success(request, "Password updated successfully!")
+        messages.success(request, _("Password updated successfully."))
         return redirect("/portal/pharmacy/")
 
     return redirect("/portal/profile/")
@@ -245,7 +251,7 @@ def verify_pending(request):
 
     try:
         profile = request.user.profile
-    except:
+    except UserProfile.DoesNotExist:
         return redirect("/portal/login/")
 
     if profile.email_verified:
@@ -299,7 +305,7 @@ def portal_dashboard(request):
 
     try:
         profile = request.user.profile
-    except:
+    except UserProfile.DoesNotExist:
         return redirect("/portal/login/")
 
     import json
@@ -492,8 +498,11 @@ def portal_dashboard(request):
         )}
         yr_pts   = [yr_pts_map.get(k, 0) for k in yr_keys]
         yr_units = [yr_units_map.get(k, 0) for k in yr_keys]
-        acc = cumul_carry; yr_cumul = []
-        for p in yr_pts: acc += p; yr_cumul.append(acc)
+        acc = cumul_carry
+        yr_cumul = []
+        for p in yr_pts:
+            acc += p
+            yr_cumul.append(acc)
         cumul_carry = acc  # carry this year's final total into the next year
 
         yr_products = [yr_products_map.get(k, 0) for k in yr_keys]
@@ -561,7 +570,7 @@ def portal_pharmacy(request):
         return redirect("/control/")
     try:
         profile = request.user.profile
-    except:
+    except UserProfile.DoesNotExist:
         return redirect("/portal/login/")
     return render(request, "fidpha/pharmacy.html", {
         "account": profile.account,
@@ -576,7 +585,7 @@ def portal_contracts(request):
 
     try:
         profile = request.user.profile
-    except:
+    except UserProfile.DoesNotExist:
         return redirect("/portal/login/")
 
     import json
@@ -691,8 +700,10 @@ def portal_contracts(request):
     if active_contract:
         start_d = active_contract.start_date
         end_d   = active_contract.end_date
-        if isinstance(start_d, datetime.datetime): start_d = start_d.date()
-        if isinstance(end_d,   datetime.datetime): end_d   = end_d.date()
+        if isinstance(start_d, datetime.datetime):
+            start_d = start_d.date()
+        if isinstance(end_d, datetime.datetime):
+            end_d = end_d.date()
         end_bound = end_d if end_d else now.date()
         month_dates = []
         cur    = datetime.datetime(start_d.year, start_d.month, 1, tzinfo=datetime.timezone.utc)
@@ -708,7 +719,9 @@ def portal_contracts(request):
         month_dates = []
         for i in range(11, -1, -1):
             m, y = now.month - i, now.year
-            while m <= 0: m += 12; y -= 1
+            while m <= 0:
+                m += 12
+                y -= 1
             month_dates.append(datetime.datetime(y, m, 1, tzinfo=datetime.timezone.utc))
         chart_period_label = "Last 12 months"
 
@@ -851,7 +864,8 @@ def portal_sales(request):
         m = now.month - i
         y = now.year
         while m <= 0:
-            m += 12; y -= 1
+            m += 12
+            y -= 1
         month_dates.append(datetime.datetime(y, m, 1, tzinfo=datetime.timezone.utc))
 
     monthly_qs = (
@@ -864,12 +878,17 @@ def portal_sales(request):
         .annotate(cnt=Count("id"))
         .order_by("month")
     )
-    m_acc = defaultdict(int); m_rej = defaultdict(int); m_pend = defaultdict(int)
+    m_acc = defaultdict(int)
+    m_rej = defaultdict(int)
+    m_pend = defaultdict(int)
     for r in monthly_qs:
         mk = r["month"].strftime("%Y-%m")
-        if r["status"] == Sale.STATUS_ACCEPTED: m_acc[mk] += r["cnt"]
-        elif r["status"] == Sale.STATUS_REJECTED:         m_rej[mk] += r["cnt"]
-        else:                                   m_pend[mk] += r["cnt"]
+        if r["status"] == Sale.STATUS_ACCEPTED:
+            m_acc[mk] += r["cnt"]
+        elif r["status"] == Sale.STATUS_REJECTED:
+            m_rej[mk] += r["cnt"]
+        else:
+            m_pend[mk] += r["cnt"]
 
     sales_month_keys     = [d.strftime("%Y-%m") for d in month_dates]
     sales_month_labels   = [d.strftime("%b %Y") for d in month_dates]
@@ -898,12 +917,17 @@ def portal_sales(request):
             .annotate(cnt=Count("id"))
             .order_by("month")
         )
-        ya = defaultdict(int); yr_rej = defaultdict(int); yp = defaultdict(int)
+        ya = defaultdict(int)
+        yr_rej = defaultdict(int)
+        yp = defaultdict(int)
         for r in yr_qs:
             mk = r["month"].strftime("%Y-%m")
-            if r["status"] == Sale.STATUS_ACCEPTED: ya[mk] += r["cnt"]
-            elif r["status"] == Sale.STATUS_REJECTED:         yr_rej[mk] += r["cnt"]
-            else:                                   yp[mk] += r["cnt"]
+            if r["status"] == Sale.STATUS_ACCEPTED:
+                ya[mk] += r["cnt"]
+            elif r["status"] == Sale.STATUS_REJECTED:
+                yr_rej[mk] += r["cnt"]
+            else:
+                yp[mk] += r["cnt"]
         years_data[str(yr)] = {
             "keys":     [d.strftime("%Y-%m") for d in yr_months],
             "labels":   [d.strftime("%b") for d in yr_months],
@@ -926,9 +950,12 @@ def portal_sales(request):
         d_int = r["day"].day
         if mk not in daily_map:
             daily_map[mk] = {"acc": {}, "rej": {}, "pend": {}}
-        if r["status"] == Sale.STATUS_ACCEPTED: bucket = "acc"
-        elif r["status"] == Sale.STATUS_REJECTED:         bucket = "rej"
-        else:                                   bucket = "pend"
+        if r["status"] == Sale.STATUS_ACCEPTED:
+            bucket = "acc"
+        elif r["status"] == Sale.STATUS_REJECTED:
+            bucket = "rej"
+        else:
+            bucket = "pend"
         daily_map[mk][bucket][d_int] = daily_map[mk][bucket].get(d_int, 0) + r["cnt"]
 
     drill_data = {}

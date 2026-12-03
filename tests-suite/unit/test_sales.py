@@ -17,7 +17,6 @@ Author: FIDPHA Dev Team
 Last updated: April 2026
 """
 
-import unittest
 from datetime import timedelta
 
 from django.test import TestCase
@@ -52,8 +51,8 @@ def make_account(code="PH-TEST", status=STATUS_ACTIVE):
     )
 
 
-def make_product(code="PROD-001", designation="Doliprane 1000", status=STATUS_ACTIVE):
-    return Product.objects.create(code=code, designation=designation, status=status)
+def make_product(code="PROD-001", designation="Doliprane 1000", status=STATUS_ACTIVE, ppv="10.00"):
+    return Product.objects.create(code=code, designation=designation, status=status, ppv=ppv)
 
 
 def make_contract(account, status=STATUS_ACTIVE, days_back=3, days_ahead=30):
@@ -285,7 +284,7 @@ class SubmitSalesBatchTests(TestCase):
 
     def test_duplicate_rows_in_batch_create_one_sale(self):
         row = make_row()
-        result = self._submit(rows=[row, row])
+        self._submit(rows=[row, row])
         self.assertEqual(Sale.objects.count(), 1)
         self.assertEqual(SaleImport.objects.count(), 2)
 
@@ -300,150 +299,8 @@ class SubmitSalesBatchTests(TestCase):
     # ── Inactive account raises AccountNotFoundError (D3) ──
 
     def test_raises_account_not_found_for_inactive_account(self):
-        inactive_account = make_account(code="PH-INACTIVE", status=STATUS_INACTIVE)
+        # Create the inactive account so the lookup can find it and reject it.
+        make_account(code="PH-INACTIVE", status=STATUS_INACTIVE)
         with self.assertRaises(AccountNotFoundError):
             self._submit(account_code="PH-INACTIVE")
 
-
-# ===========================================================================
-# confirm_sync()  [REMOVED — function deleted in architecture redesign]
-# ===========================================================================
-
-@unittest.skip("confirm_sync() removed — last_sync_at is auto-stamped on batch submission")
-class ConfirmSyncTests(TestCase):
-
-    def setUp(self):
-        self.token    = make_token()
-        self.account  = make_account()
-        self.product  = make_product()
-        self.contract = make_contract(self.account)
-        Contract_Product.objects.create(
-            contract=self.contract,
-            product=self.product,
-            external_designation="DOLI1000",
-        )
-
-    def _sync(self, reported_dt=None, batch_id="BATCH-001"):
-        return confirm_sync(
-            account_code="PH-TEST",
-            batch_id=batch_id,
-            pharmacy_last_sale_datetime=reported_dt,
-        )
-
-    def _submit(self, batch_id="BATCH-001"):
-        submit_sales_batch(
-            account_code="PH-TEST",
-            batch_id=batch_id,
-            sales_data=[make_row()],
-            token=self.token,
-        )
-
-    # ── Return value ──
-
-    def test_returns_dict_with_expected_keys(self):
-        for key in ("contract_id", "last_sync_at", "last_sale_datetime", "sync_status", "mismatch"):
-            self.assertIn(key, self._sync())
-
-    def test_contract_id_is_correct(self):
-        self.assertEqual(self._sync()["contract_id"], self.contract.pk)
-
-    def test_last_sync_at_is_set_on_contract(self):
-        self.assertIsNone(self.contract.last_sync_at)
-        self._sync()
-        self.contract.refresh_from_db()
-        self.assertIsNotNone(self.contract.last_sync_at)
-
-    # ── Ok case ──
-
-    def test_sync_ok_when_datetimes_match(self):
-        self._submit()
-        self.contract.refresh_from_db()
-        result = self._sync(reported_dt=self.contract.last_sale_datetime)
-        self.assertEqual(result["sync_status"], "ok")
-        self.assertFalse(result["mismatch"])
-
-    def test_detail_absent_on_ok(self):
-        self._submit()
-        self.contract.refresh_from_db()
-        result = self._sync(reported_dt=self.contract.last_sale_datetime)
-        self.assertNotIn("detail", result)
-
-    def test_sync_ok_when_no_datetime_reported(self):
-        self.assertEqual(self._sync(reported_dt=None)["sync_status"], "ok")
-
-    # ── Mismatch case ──
-
-    def test_sync_warning_on_mismatch(self):
-        self._submit()
-        result = self._sync(reported_dt=timezone.now() + timedelta(hours=99))
-        self.assertEqual(result["sync_status"], "warning")
-        self.assertTrue(result["mismatch"])
-
-    def test_detail_present_on_mismatch(self):
-        self._submit()
-        result = self._sync(reported_dt=timezone.now() + timedelta(hours=99))
-        self.assertIn("detail", result)
-
-    # ── Pending rows warning ──
-
-    def test_pending_warning_when_pending_rows_exist(self):
-        SaleImport.objects.create(
-            batch_id="BATCH-001", account_code="PH-TEST",
-            external_designation="DOLI1000",
-            sale_datetime=timezone.now(), creation_datetime=timezone.now(),
-            quantity=1, ppv=10,
-            status=SaleImport.STATUS_PENDING, token=self.token,
-        )
-        result = self._sync(batch_id="BATCH-001")
-        self.assertIn("pending_warning", result)
-        self.assertEqual(result["sync_status"], "warning")
-
-    def test_no_pending_warning_when_all_rows_processed(self):
-        self._submit(batch_id="BATCH-001")
-        self.assertNotIn("pending_warning", self._sync(batch_id="BATCH-001"))
-
-    # ── Errors ──
-
-    def test_raises_account_not_found(self):
-        with self.assertRaises(AccountNotFoundError):
-            confirm_sync("PH-UNKNOWN", "BATCH-001", None)
-
-    def test_raises_account_not_found_for_inactive_account(self):
-        make_account(code="PH-INACTIVE", status=STATUS_INACTIVE)
-        with self.assertRaises(AccountNotFoundError):
-            confirm_sync("PH-INACTIVE", "BATCH-001", None)
-
-    def test_raises_contract_not_found(self):
-        account = make_account(code="PH-002")
-        make_contract(account, status=STATUS_INACTIVE)
-        with self.assertRaises(ContractNotFoundError):
-            confirm_sync("PH-002", "BATCH-001", None)
-
-    # ── Sync called twice: last_sync_at updates (J8) ──
-
-    def test_last_sync_at_updates_on_second_call(self):
-        self._sync()
-        self.contract.refresh_from_db()
-        first = self.contract.last_sync_at
-
-        self._sync()
-        self.contract.refresh_from_db()
-        second = self.contract.last_sync_at
-
-        self.assertGreaterEqual(second, first)
-
-    # ── Sync for batch never submitted (J11) ──
-
-    def test_sync_for_unsubmitted_batch_succeeds(self):
-        result = confirm_sync("PH-TEST", "BATCH-NEVER-SENT", None)
-        self.assertEqual(result["sync_status"], "ok")
-        self.assertNotIn("pending_warning", result)
-
-    # ── Pharmacy reports more than we accepted (J4) ──
-
-    def test_sync_warning_when_pharmacy_reports_more_than_accepted(self):
-        self._submit()
-        future_dt = timezone.now() + timedelta(hours=2)
-        result = self._sync(reported_dt=future_dt)
-        self.assertEqual(result["sync_status"], "warning")
-        self.assertTrue(result["mismatch"])

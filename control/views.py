@@ -13,6 +13,7 @@ Last updated: April 2026
 
 import json
 from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 
 from django.http import JsonResponse
 from django.shortcuts import render, get_object_or_404, redirect
@@ -20,24 +21,29 @@ from django.contrib import messages
 from django.contrib.auth.models import User, Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.paginator import Paginator
-from django.db.models import Count, F, Q, Min, Max, Sum
+from django.db.models import Count, F, Q, Min, Max
 from django.db.models.functions import TruncDay, TruncHour
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 from django.contrib.admin.models import LogEntry, ADDITION, CHANGE, DELETION
 from django.contrib.sites.models import Site
 from allauth.socialaccount.models import SocialApp, SocialAccount, SocialToken
 
-from fidpha.models import Account, Contract, Contract_Product, Product, UserProfile, RoleProfile
+from fidpha.models import Account, Contract, Contract_Product, Product, RoleProfile
 from api.models import APIToken, APITokenUsageLog
 from sales.models import Sale, SaleImport
 from .decorators import staff_required, perm_required, superuser_required
+from .forms import RoleForm, UserForm, AccountForm, ContractForm, ContractProductForm, ContractProductFormSet, ProductForm, TokenForm, SocialAppForm, SiteForm
 from .models import SystemConfig
 
 
 def _export_response(rows, basename, fmt):
     """Build a CSV / XLSX / JSON download response from a list of rows (first row = headers)."""
-    import csv, io, json, zipfile
+    import csv
+    import io
+    import json
+    import zipfile
     from django.http import HttpResponse, StreamingHttpResponse
 
     headers = rows[0]
@@ -141,7 +147,6 @@ def _export_response(rows, basename, fmt):
         def write(self, value): return value
 
     writer = csv.writer(Echo())
-    from django.http import StreamingHttpResponse
     resp = StreamingHttpResponse(
         (writer.writerow(row) for row in rows),
         content_type="text/csv",
@@ -151,16 +156,19 @@ def _export_response(rows, basename, fmt):
 
 
 def _log(user, obj, flag, message=""):
-    """Write an entry to Django's admin LogEntry audit table."""
-    LogEntry.objects.log_action(
+    """Write an entry to Django's admin LogEntry audit table.
+
+    Uses `log_actions()` (the post-Django-5.1 API). `log_action()` is deprecated
+    and removed in Django 6. `log_actions()` derives content_type / object_id /
+    object_repr from the object itself.
+    """
+    LogEntry.objects.log_actions(
         user_id=user.pk,
-        content_type_id=ContentType.objects.get_for_model(obj).pk,
-        object_id=obj.pk,
-        object_repr=str(obj)[:200],
+        queryset=[obj],
         action_flag=flag,
         change_message=message,
+        single_object=True,
     )
-from .forms import RoleForm, UserForm, AccountForm, ContractForm, ContractProductForm, ContractProductFormSet, ProductForm, TokenForm, SocialAppForm, SiteForm
 
 
 @staff_required
@@ -190,8 +198,35 @@ def dashboard(request):
         "tokens_total": APIToken.objects.count(),
     }
 
+    # Recent Activity is filtered by the viewer's view-permissions so a staff
+    # user with limited access doesn't see audit entries on resources they
+    # have no permission to view (information disclosure). Superusers see
+    # everything (unchanged behaviour). Mirrors the sidebar's visibility rules.
+    if request.user.is_superuser:
+        activity_qs = LogEntry.objects.all()
+    else:
+        allowed_pairs: set[tuple[str, str]] = set()
+        for perm in request.user.get_all_permissions():
+            try:
+                app_label, codename = perm.split(".", 1)
+            except ValueError:
+                continue
+            if codename.startswith("view_"):
+                allowed_pairs.add((app_label, codename[len("view_"):]))
+
+        if not allowed_pairs:
+            activity_qs = LogEntry.objects.none()
+        else:
+            perm_filter = Q()
+            for app_label, model in allowed_pairs:
+                perm_filter |= Q(
+                    content_type__app_label=app_label,
+                    content_type__model=model,
+                )
+            activity_qs = LogEntry.objects.filter(perm_filter)
+
     recent_activity = (
-        LogEntry.objects
+        activity_qs
         .select_related("user", "content_type")
         .exclude(change_message__startswith="[")
         .order_by("-action_time")[:25]
@@ -880,9 +915,12 @@ def _duration_str(start, end) -> str:
     years, rem = divmod(total_days, 365)
     months, days = divmod(rem, 30)
     parts = []
-    if years:  parts.append(f"{years} year{'s' if years > 1 else ''}")
-    if months: parts.append(f"{months} month{'s' if months > 1 else ''}")
-    if days:   parts.append(f"{days} day{'s' if days > 1 else ''}")
+    if years:
+        parts.append(f"{years} year{'s' if years > 1 else ''}")
+    if months:
+        parts.append(f"{months} month{'s' if months > 1 else ''}")
+    if days:
+        parts.append(f"{days} day{'s' if days > 1 else ''}")
     return ", ".join(parts)
 
 
@@ -1793,13 +1831,80 @@ def site_edit(request):
 @superuser_required
 def system_settings(request):
     config = SystemConfig.get()
+    errors = {}
     if request.method == "POST":
-        config.auto_review_enabled    = request.POST.get("auto_review_enabled") == "1"
-        config.auto_review_updated_by = request.user
-        config.save()
-        messages.success(request, "System configuration updated.")
-        return redirect("control:system_settings")
-    return render(request, "control/system_settings.html", {"config": config})
+        # ── auto-review toggle ─────────────────────────────────────────────
+        new_auto_review = request.POST.get("auto_review_enabled") == "1"
+        if new_auto_review != config.auto_review_enabled:
+            config.auto_review_updated_by = request.user  # stamp only on actual change
+        config.auto_review_enabled = new_auto_review
+
+        # ── ingestion limits ───────────────────────────────────────────────
+        # Each numeric setting has a companion _enabled checkbox.
+        # When unchecked the toggle is OFF → store 0 / None (disabled sentinel).
+        if request.POST.get("max_batch_size_enabled") == "1":
+            try:
+                config.max_batch_size = int(request.POST.get("max_batch_size", 50000))
+            except (ValueError, TypeError):
+                errors["max_batch_size"] = _("Must be a whole number.")
+        else:
+            config.max_batch_size = 0  # no limit
+
+        if request.POST.get("ppv_tolerance_enabled") == "1":
+            tol = request.POST.get("ppv_tolerance_percent", "").strip()
+            if tol:
+                try:
+                    config.ppv_tolerance_percent = Decimal(tol)
+                except InvalidOperation:
+                    errors["ppv_tolerance_percent"] = _("Must be a valid number.")
+                    config.ppv_tolerance_percent = None
+            else:
+                config.ppv_tolerance_percent = None
+        else:
+            config.ppv_tolerance_percent = None  # disabled
+
+        # ── review thresholds ──────────────────────────────────────────────
+        if request.POST.get("rr_warn_enabled") == "1":
+            try:
+                config.rejection_rate_warn_threshold = int(request.POST.get("rejection_rate_warn_threshold", 20))
+            except (ValueError, TypeError):
+                errors["rejection_rate_warn_threshold"] = _("Must be a whole number.")
+        else:
+            config.rejection_rate_warn_threshold = 0  # no badge
+
+        if request.POST.get("rr_danger_enabled") == "1":
+            try:
+                config.rejection_rate_danger_threshold = int(request.POST.get("rejection_rate_danger_threshold", 50))
+            except (ValueError, TypeError):
+                errors["rejection_rate_danger_threshold"] = _("Must be a whole number.")
+        else:
+            config.rejection_rate_danger_threshold = 0  # no badge
+
+        # ── API throttling ─────────────────────────────────────────────────
+        if request.POST.get("api_rate_enabled") == "1":
+            try:
+                config.api_token_rate_limit = int(request.POST.get("api_token_rate_limit", 1000))
+            except (ValueError, TypeError):
+                errors["api_token_rate_limit"] = _("Must be a whole number.")
+        else:
+            config.api_token_rate_limit = 0  # unlimited
+
+        if not errors:
+            try:
+                config.full_clean()
+                config.save()
+                messages.success(request, _("System configuration updated."))
+                return redirect("control:system_settings")
+            except Exception as e:
+                if hasattr(e, "message_dict"):
+                    errors.update(e.message_dict)
+                else:
+                    errors["__all__"] = str(e)
+
+    return render(request, "control/system_settings.html", {
+        "config": config,
+        "errors": errors,
+    })
 
 
 # ===========================================================================
@@ -1810,10 +1915,13 @@ def system_settings(request):
 def sales_list(request):
     """Sales review page — batch list with inline expansion."""
     accounts = Account.objects.order_by("name")
+    config   = SystemConfig.get()
     return render(request, "control/sales_list.html", {
         "accounts":      accounts,
         "init_account":  request.GET.get("account",  ""),
         "init_contract": request.GET.get("contract", ""),
+        "rr_warn":       config.rejection_rate_warn_threshold,
+        "rr_danger":     config.rejection_rate_danger_threshold,
     })
 
 
@@ -2079,7 +2187,7 @@ def sales_export_csv(request):
 
     def generate_rows():
         yield ["Batch ID", "Product", "External Designation", "Sale Date",
-               "Qty", "PPV", "Contract PPV", "PPV OK", "Points",
+               "Qty", "PPV", "Contract PU", "PPV OK", "Points",
                "Status", "Reviewed By", "Reviewed At"]
         for s in qs.iterator():
             cp           = s.contract_product
@@ -2455,4 +2563,1285 @@ def sync_log(request):
         "STATUS_PENDING":   SaleImport.STATUS_PENDING,
         "STATUS_ACCEPTED":  SaleImport.STATUS_ACCEPTED,
         "STATUS_REJECTED":  SaleImport.STATUS_REJECTED,
+    })
+
+
+# ===========================================================================
+# Staff Analytics Dashboard
+# ---------------------------------------------------------------------------
+# Cross-account points analytics with filters, charts, grouped breakdown
+# and CSV export. Permission-gated by control.view_analytics (superuser
+# bypass handled by @perm_required).
+# ===========================================================================
+
+def _parse_date(s):
+    """Return a date from an ISO 'YYYY-MM-DD' string, or None if invalid."""
+    from datetime import datetime
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return None
+
+
+def _day_start(d):
+    """
+    Aware datetime at 00:00 of date `d` in the current timezone.
+
+    Day-range filters use `sale_datetime >= _day_start(a)` and
+    `< _day_start(b + 1 day)` instead of `sale_datetime__date__...`: same
+    rows, but `__date` makes SQLite run a per-row timezone conversion,
+    which dominated response time on large sales tables.
+    """
+    from datetime import datetime, time
+    return timezone.make_aware(datetime.combine(d, time.min))
+
+
+def _parse_cities(values):
+    """Repeated ?city= params → trimmed list, case-insensitive dedupe. Not
+    split on commas: a stored city name may itself contain one."""
+    seen, out = set(), []
+    for c in values:
+        c = (c or "").strip()
+        if c and c.lower() not in seen:
+            seen.add(c.lower())
+            out.append(c)
+    return out
+
+
+def _city_q(cities, account_path):
+    """OR of case-insensitive city matches on the Account reached by `account_path`."""
+    q = Q()
+    for c in cities:
+        q |= Q(**{f"{account_path}city__iexact": c})
+    return q
+
+
+def _analytics_filters(request):
+    """
+    Parse GET params and return (sale_qs, context_dict).
+
+    sale_qs is the Sale queryset narrowed by every active filter EXCEPT the
+    status toggle (status is applied downstream where it matters so each
+    section can decide — e.g. point KPIs always use accepted-only, while
+    the grouped table follows the toggle).
+
+    context_dict carries the raw filter values back to the template so form
+    controls can be re-populated.
+    """
+    from django.db.models import F, ExpressionWrapper, FloatField
+    from django.db.models.functions import Round
+
+    date_from     = _parse_date(request.GET.get("date_from"))
+    date_to       = _parse_date(request.GET.get("date_to"))
+    product_q     = (request.GET.get("product") or "").strip()
+    account_id    = (request.GET.get("account") or "").strip()
+    contract_id   = (request.GET.get("contract") or "").strip()
+    cities        = _parse_cities(request.GET.getlist("city"))
+    # Active-only toggle: when a specific contract is picked it's a no-op
+    # (that contract wins); otherwise narrows to Contract.STATUS_ACTIVE.
+    # Default = True (match staff expectation that "contracts" means live ones).
+    _ao = (request.GET.get("active_only") or "1").strip().lower()
+    active_only   = _ao in ("1", "true", "on", "yes")
+    sort_mode     = (request.GET.get("sort") or "points").strip()
+    if sort_mode not in ("points", "account"):
+        sort_mode = "points"
+
+    qs = Sale.objects.filter(product_ppv__isnull=False)
+
+    if date_from:
+        qs = qs.filter(sale_datetime__gte=_day_start(date_from))
+    if date_to:
+        qs = qs.filter(sale_datetime__lt=_day_start(date_to + timedelta(days=1)))
+    if product_q:
+        qs = qs.filter(
+            Q(contract_product__product__designation__icontains=product_q)
+            | Q(contract_product__product__code__icontains=product_q)
+        )
+    if cities:
+        qs = qs.filter(_city_q(cities, "contract_product__contract__account__"))
+    try:
+        if account_id:
+            qs = qs.filter(contract_product__contract__account_id=int(account_id))
+    except (TypeError, ValueError):
+        account_id = ""
+    try:
+        if contract_id:
+            qs = qs.filter(contract_product__contract_id=int(contract_id))
+    except (TypeError, ValueError):
+        contract_id = ""
+
+    # Active-only narrows the queryset only when NO specific contract was
+    # picked (otherwise the explicit pick wins — supports the "look at this
+    # inactive contract on purpose" edge case).
+    if active_only and not contract_id:
+        qs = qs.filter(contract_product__contract__status=Contract.STATUS_ACTIVE)
+
+    qs = qs.annotate(pts=Round(ExpressionWrapper(
+        F("product_ppv") * F("quantity") * F("contract_product__points_per_unit"),
+        output_field=FloatField(),
+    )))
+
+    ctx = {
+        "f_date_from":   date_from.isoformat() if date_from else "",
+        "f_date_to":     date_to.isoformat() if date_to else "",
+        "f_product":     product_q,
+        "f_account":     account_id,
+        "f_contract":    contract_id,
+        "f_city":        cities,
+        "f_active_only": active_only,
+        "f_sort":        sort_mode,
+    }
+    return qs, ctx
+
+
+def _month_window(date_from, date_to, now):
+    """
+    Return (month_dates, month_keys, month_labels, window_start_dt) for the
+    monthly chart. Anchors to the filter date range when both bounds are set
+    (clamped to 24 months to stay sane); otherwise defaults to trailing 12.
+    """
+    from datetime import datetime, timezone as dt_tz
+    if date_from and date_to and date_to >= date_from:
+        start = datetime(date_from.year, date_from.month, 1, tzinfo=dt_tz.utc)
+        end   = datetime(date_to.year,   date_to.month,   1, tzinfo=dt_tz.utc)
+    else:
+        end   = datetime(now.year, now.month, 1, tzinfo=dt_tz.utc)
+        y, m  = end.year, end.month - 11
+        while m <= 0:
+            m += 12
+            y -= 1
+        start = datetime(y, m, 1, tzinfo=dt_tz.utc)
+    months = []
+    cur = start
+    while cur <= end and len(months) < 24:
+        months.append(cur)
+        if cur.month == 12:
+            cur = datetime(cur.year + 1, 1, 1, tzinfo=dt_tz.utc)
+        else:
+            cur = datetime(cur.year, cur.month + 1, 1, tzinfo=dt_tz.utc)
+    if not months:
+        months = [start]
+    keys  = [d.strftime("%Y-%m") for d in months]
+    lbls  = [d.strftime("%b %Y") for d in months]
+    return months, keys, lbls, start
+
+
+def _previous_period(date_from, date_to):
+    """Return (prev_from, prev_to) for the equal-length window just before."""
+    from datetime import timedelta
+    if not (date_from and date_to) or date_to < date_from:
+        return None, None
+    span = (date_to - date_from).days + 1
+    prev_to   = date_from - timedelta(days=1)
+    prev_from = prev_to   - timedelta(days=span - 1)
+    return prev_from, prev_to
+
+
+def _points_sum(request_qs):
+    from django.db.models import Sum
+    return int(request_qs.filter(status=Sale.STATUS_ACCEPTED).aggregate(t=Sum("pts"))["t"] or 0)
+
+
+_BREAKDOWN_PAGE_SIZES = (10, 25, 50, 100)
+
+
+def _breakdown_params(request):
+    """Return (group, search, page, page_size) for the breakdown table."""
+    bd_group = (request.GET.get("group") or "account_product").strip().lower()
+    if bd_group not in ("none", "account_product"):
+        bd_group = "account_product"
+    tbl_q = (request.GET.get("tbl_q") or "").strip()
+    try:
+        page = max(1, int(request.GET.get("page") or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(request.GET.get("page_size") or 25)
+    except (TypeError, ValueError):
+        page_size = 25
+    if page_size not in _BREAKDOWN_PAGE_SIZES:
+        page_size = 25
+    return bd_group, tbl_q, page, page_size
+
+
+def _breakdown_rows_qs(scope_qs, bd_group, tbl_q, sort_mode):
+    """
+    Ordered queryset behind the breakdown table — shared by the paginated
+    table and the CSV / Excel / JSON exports so they always match.
+
+    Modes:
+      "account_product" (default, "By account") → one row per
+                          (account, contract, product), summed. The contract
+                          is part of the key because the same product can
+                          carry a different frozen PU and points_per_unit
+                          under two contracts.
+      "none" ("By date") → one row per sale, newest first.
+    """
+    from django.db.models import Sum, Avg
+    from django.db.models.functions import Lower
+
+    rows_qs = scope_qs
+    if tbl_q:
+        rows_qs = rows_qs.filter(
+            Q(contract_product__product__designation__icontains=tbl_q)
+            | Q(contract_product__product__code__icontains=tbl_q)
+            | Q(contract_product__contract__account__name__icontains=tbl_q)
+            | Q(contract_product__contract__account__code__icontains=tbl_q)
+            | Q(contract_product__contract__title__icontains=tbl_q)
+        )
+
+    if bd_group == "account_product":
+        rows_qs = rows_qs.values(
+            "contract_product__contract__account__code",
+            "contract_product__contract__account__name",
+            "contract_product__contract_id",
+            "contract_product__contract__title",
+            "contract_product__product__code",
+            "contract_product__product__designation",
+        ).annotate(total_qty=Sum("quantity"),
+                   avg_pu=Avg("product_ppv"),
+                   total_pts=Sum("pts"))
+        # The trailing (account code, contract id, product code) keys make the
+        # order unique, so LIMIT/OFFSET pages never repeat or skip a row.
+        unique_tail = ("contract_product__contract__account__code",
+                       "contract_product__contract_id",
+                       "contract_product__product__code")
+        if sort_mode == "account":
+            rows_qs = rows_qs.order_by(Lower("contract_product__contract__account__name"),
+                                       Lower("contract_product__contract__title"),
+                                       Lower("contract_product__product__designation"),
+                                       *unique_tail)
+        else:
+            rows_qs = rows_qs.order_by("-total_pts",
+                                       Lower("contract_product__contract__account__name"),
+                                       *unique_tail)
+    else:
+        rows_qs = rows_qs.select_related(
+            "contract_product__contract__account",
+            "contract_product__product",
+        ).order_by("-sale_datetime", "-pk")
+    return rows_qs
+
+
+def _breakdown_row_grouped(r):
+    return {
+        "account_code":   r["contract_product__contract__account__code"] or "",
+        "account_name":   r["contract_product__contract__account__name"] or "",
+        "contract_title": r["contract_product__contract__title"] or "",
+        "product_code":   r["contract_product__product__code"] or "",
+        "product_name":   r["contract_product__product__designation"] or "",
+        "total_qty":      int(r["total_qty"] or 0),
+        "avg_pu":         round(float(r["avg_pu"] or 0), 2),
+        "total_pts":      int(r["total_pts"] or 0),
+    }
+
+
+def _breakdown_row_sale(s):
+    cp = s.contract_product
+    contract = cp.contract if cp else None
+    account = contract.account if contract else None
+    return {
+        "sale_datetime":  timezone.localtime(s.sale_datetime).strftime("%Y-%m-%d %H:%M"),
+        "account_code":   account.code if account else "",
+        "account_name":   account.name if account else "",
+        "contract_title": contract.title if contract else "",
+        "product_code":   cp.product.code if cp and cp.product else "",
+        "product_name":   cp.product.designation if cp and cp.product else "",
+        "qty":            int(s.quantity or 0),
+        "pu":             round(float(s.product_ppv or 0), 2),
+        "pts":            int(s.pts or 0),
+    }
+
+
+def _analytics_breakdown(request, scope_qs, sort_mode):
+    """
+    One page of the accepted-sales breakdown table. Counting, searching,
+    ordering and slicing all happen in the database, so only `page_size`
+    rows are ever loaded — the cost stays flat however many sales exist.
+    """
+    bd_group, tbl_q, page, page_size = _breakdown_params(request)
+    rows_qs = _breakdown_rows_qs(scope_qs, bd_group, tbl_q, sort_mode)
+
+    total_rows = rows_qs.count()
+    pages = max(1, (total_rows + page_size - 1) // page_size)
+    page = min(page, pages)
+    offset = (page - 1) * page_size
+    if bd_group == "account_product":
+        page_rows = rows_qs[offset:offset + page_size]
+    else:
+        # Deep pages: sort/skip on the narrow (sale_datetime, pk) pair first,
+        # then load the full rows for just this page — avoids materialising
+        # every joined column of the skipped rows.
+        page_ids = list(rows_qs.values_list("pk", flat=True)[offset:offset + page_size])
+        by_id = {s.pk: s for s in rows_qs.filter(pk__in=page_ids)}
+        page_rows = [by_id[i] for i in page_ids if i in by_id]
+
+    to_row = _breakdown_row_grouped if bd_group == "account_product" else _breakdown_row_sale
+    breakdown = [to_row(r) for r in page_rows]
+
+    return {
+        "breakdown":           breakdown,
+        "breakdown_total":     total_rows,
+        "breakdown_page":      page,
+        "breakdown_pages":     pages,
+        "breakdown_page_size": page_size,
+        "breakdown_q":         tbl_q,
+        "breakdown_group":     bd_group,
+    }
+
+
+def _local_buckets(qs, granularity, sum_field=None, distinct_field=None):
+    """
+    Group sales into local-time buckets: {key: {"sum": float, "distinct": int}}
+    with key "YYYY-MM-DD" (granularity "day") or "YYYY-MM" ("month").
+
+    On PostgreSQL the database truncates natively (TruncDay / TruncMonth).
+    On SQLite those truncations run a Python timezone conversion for every
+    row, which dominated the dashboard's response time. There, rows are
+    grouped by their stored UTC hour ("YYYY-MM-DD HH", a native substring)
+    and each hour — at most ~8,800 a year — is converted to local time in
+    Python. Every hour falls entirely inside one local day, DST included, so
+    the result is identical to TruncDay / TruncMonth.
+    """
+    from datetime import datetime, timezone as dt_tz
+    from django.db import connection
+    from django.db.models import CharField, Count, Sum
+    from django.db.models.functions import Substr, TruncDay, TruncMonth
+
+    fmt = "%Y-%m-%d" if granularity == "day" else "%Y-%m"
+    group_by = [distinct_field] if distinct_field else []
+    agg = {"_s": Sum(sum_field)} if sum_field else {"_n": Count("pk")}
+
+    if connection.vendor == "sqlite":
+        rows = (qs.annotate(_b=Substr("sale_datetime", 1, 13, output_field=CharField()))
+                .values("_b", *group_by).annotate(**agg))
+        tz = timezone.get_current_timezone()
+        by_day = granularity == "day"
+        hour_key = {}
+
+        def key_of(raw):
+            # raw = "YYYY-MM-DD HH" (UTC). Sliced by hand: strptime was the
+            # single biggest cost here (~8,800 calls per year of data).
+            k = hour_key.get(raw)
+            if k is None:
+                lt = datetime(int(raw[0:4]), int(raw[5:7]), int(raw[8:10]), int(raw[11:13]),
+                              tzinfo=dt_tz.utc).astimezone(tz)
+                k = (f"{lt.year:04d}-{lt.month:02d}-{lt.day:02d}" if by_day
+                     else f"{lt.year:04d}-{lt.month:02d}")
+                hour_key[raw] = k
+            return k
+    else:
+        trunc = TruncDay("sale_datetime") if granularity == "day" else TruncMonth("sale_datetime")
+        rows = qs.annotate(_b=trunc).values("_b", *group_by).annotate(**agg)
+
+        def key_of(raw):
+            return raw.strftime(fmt)
+
+    out = {}
+    for r in rows:
+        b = out.setdefault(key_of(r["_b"]), {"sum": 0.0, "ids": set()})
+        if sum_field:
+            b["sum"] += float(r["_s"] or 0)
+        if distinct_field:
+            b["ids"].add(r[distinct_field])
+    return {k: {"sum": v["sum"], "distinct": len(v["ids"])} for k, v in out.items()}
+
+
+class _AnalyticsScope:
+    """What every analytics section needs for one request (cheap to build:
+    querysets are lazy, nothing is queried here)."""
+
+    def __init__(self, request):
+        self.request = request
+        self.qs, self.filt = _analytics_filters(request)
+        self.accepted = self.qs.filter(status=Sale.STATUS_ACCEPTED)
+        self.pending = self.qs.filter(status=Sale.STATUS_PENDING)
+        self.now = timezone.now()
+        self.date_from = _parse_date(self.filt["f_date_from"])
+        self.date_to = _parse_date(self.filt["f_date_to"])
+        # Global time-nav offset shared by every time-aware chart (negative =
+        # years back). Only applied when no explicit date filter is set —
+        # explicit dates always win.
+        try:
+            self.time_offset = int(request.GET.get("time_offset") or 0)
+        except (TypeError, ValueError):
+            self.time_offset = 0
+        self.shifted_now = self.now
+        if not self.date_from and not self.date_to and self.time_offset:
+            try:
+                self.shifted_now = self.now.replace(year=self.now.year + self.time_offset)
+            except ValueError:  # Feb 29
+                self.shifted_now = self.now.replace(year=self.now.year + self.time_offset, day=28)
+        metric = (request.GET.get("metric") or "points").strip()
+        self.product_metric = metric if metric in ("points", "qty", "revenue") else "points"
+
+
+def _section_kpis(s):
+    from datetime import timedelta
+    from django.db.models import Sum, Min, F, ExpressionWrapper, FloatField
+    from django.db.models.functions import Round
+
+    accepted_qs, filt_ctx = s.accepted, s.filt
+    date_from, date_to, now = s.date_from, s.date_to, s.now
+
+    total_points   = int(accepted_qs.aggregate(t=Sum("pts"))["t"] or 0)
+    total_products = accepted_qs.values("contract_product__product").distinct().count()
+    total_accounts = accepted_qs.values("contract_product__contract__account").distinct().count()
+    pending_points = int(s.pending.aggregate(t=Sum("pts"))["t"] or 0)
+
+    # Daily average of accepted points over the active window. If both date
+    # bounds are set, that's the window; otherwise span the whole data range
+    # in scope (earliest sale → today) so the average reflects real activity.
+    if date_from and date_to and date_to >= date_from:
+        avg_days = (date_to - date_from).days + 1
+        total_for_avg = total_points
+    else:
+        earliest = accepted_qs.aggregate(m=Min("sale_datetime"))["m"]
+        if earliest:
+            avg_days = max(1, (now.date() - earliest.date()).days + 1)
+            total_for_avg = total_points
+        else:
+            avg_days = 1
+            total_for_avg = 0
+    daily_avg_points = round(total_for_avg / max(1, avg_days), 1)
+
+    # Previous-period comparison (only when both date bounds set)
+    def _pct(curr, prev):
+        if not prev:
+            return None
+        return round(((curr - prev) / prev) * 100.0, 1)
+
+    kpi_prev = {"points": None, "month": None, "products": None, "accounts": None,
+                "from": None, "to": None}
+    prev_from, prev_to = _previous_period(date_from, date_to)
+    if prev_from and prev_to:
+        kpi_prev["from"] = prev_from.strftime("%Y-%m-%d")
+        kpi_prev["to"]   = prev_to.strftime("%Y-%m-%d")
+        # Re-filter the base qs for the previous window; keep account/product/contract filters.
+        prev_qs = Sale.objects.filter(product_ppv__isnull=False,
+                                      sale_datetime__gte=_day_start(prev_from),
+                                      sale_datetime__lt=_day_start(prev_to + timedelta(days=1)))
+        if filt_ctx["f_product"]:
+            prev_qs = prev_qs.filter(
+                Q(contract_product__product__designation__icontains=filt_ctx["f_product"])
+                | Q(contract_product__product__code__icontains=filt_ctx["f_product"])
+            )
+        if filt_ctx["f_account"]:
+            try:
+                prev_qs = prev_qs.filter(contract_product__contract__account_id=int(filt_ctx["f_account"]))
+            except ValueError:
+                pass
+        if filt_ctx["f_contract"]:
+            try:
+                prev_qs = prev_qs.filter(contract_product__contract_id=int(filt_ctx["f_contract"]))
+            except ValueError:
+                pass
+        if filt_ctx["f_city"]:
+            prev_qs = prev_qs.filter(_city_q(filt_ctx["f_city"],
+                                             "contract_product__contract__account__"))
+        prev_qs = prev_qs.annotate(pts=Round(ExpressionWrapper(
+            F("product_ppv") * F("quantity") * F("contract_product__points_per_unit"),
+            output_field=FloatField(),
+        )))
+        prev_acc = prev_qs.filter(status=Sale.STATUS_ACCEPTED)
+        kpi_prev["points"]   = _pct(total_points,   int(prev_acc.aggregate(t=Sum("pts"))["t"] or 0))
+        kpi_prev["products"] = _pct(total_products, prev_acc.values("contract_product__product").distinct().count())
+        kpi_prev["accounts"] = _pct(total_accounts, prev_acc.values("contract_product__contract__account").distinct().count())
+
+    return {
+        "kpi_total_points":    total_points,
+        "kpi_daily_avg":       daily_avg_points,
+        "kpi_avg_days":        avg_days,
+        "kpi_total_products":  total_products,
+        "kpi_total_accounts":  total_accounts,
+        "kpi_pending_points":  pending_points,
+        "kpi_prev":            kpi_prev,
+    }
+
+
+def _section_timeline(s):
+    """Monthly Overview + Submission Frequency (adaptive day/month granularity)."""
+    from datetime import datetime, timezone as dt_tz, timedelta
+
+    accepted_qs, date_from, date_to = s.accepted, s.date_from, s.date_to
+
+    # Daily bars when the filtered window is ≤ 60 days; otherwise monthly
+    # (default 12 months when nothing is filtered).
+    use_daily = bool(date_from and date_to and (date_to - date_from).days <= 60)
+
+    if use_daily:
+        granularity = "day"
+        day_dates = [date_from + timedelta(days=i) for i in range((date_to - date_from).days + 1)]
+        timeline_keys = [d.strftime("%Y-%m-%d") for d in day_dates]
+        timeline_lbls = [d.strftime("%d %b") for d in day_dates]
+        window_qs = accepted_qs.filter(sale_datetime__gte=_day_start(date_from),
+                                       sale_datetime__lt=_day_start(date_to + timedelta(days=1)))
+    else:
+        granularity = "month"
+        month_dates, timeline_keys, timeline_lbls, window_start = _month_window(date_from, date_to, s.shifted_now)
+        # Exclusive upper bound = first day of the month AFTER the window.
+        last = month_dates[-1]
+        if last.month == 12:
+            window_end_excl = datetime(last.year + 1, 1, 1, tzinfo=dt_tz.utc)
+        else:
+            window_end_excl = datetime(last.year, last.month + 1, 1, tzinfo=dt_tz.utc)
+        window_qs = accepted_qs.filter(sale_datetime__gte=window_start, sale_datetime__lt=window_end_excl)
+
+    points = _local_buckets(window_qs, granularity, sum_field="pts",
+                            distinct_field="contract_product__product")
+    batches = _local_buckets(window_qs, granularity, distinct_field="sale_import__batch_id")
+    chart_timeline_pts   = [int(points.get(k, {}).get("sum") or 0) for k in timeline_keys]
+    chart_timeline_prods = [points.get(k, {}).get("distinct") or 0 for k in timeline_keys]
+    chart_submissions    = [batches.get(k, {}).get("distinct") or 0 for k in timeline_keys]
+
+    # Time-nav flags: any accepted sales (same filters) before / after the window?
+    if granularity == "month":
+        month_has_prev = accepted_qs.filter(sale_datetime__lt=window_start).exists()
+        month_has_next = (s.time_offset < 0) and \
+            accepted_qs.filter(sale_datetime__gte=window_end_excl).exists()
+    else:
+        month_has_prev = month_has_next = False
+
+    cumulative_pts, running = [], 0
+    for v in chart_timeline_pts:
+        running += int(v or 0)
+        cumulative_pts.append(running)
+
+    return {
+        "chart_timeline_lbls":  timeline_lbls,
+        "chart_timeline_keys":  timeline_keys,
+        "chart_timeline_pts":   chart_timeline_pts,
+        "chart_timeline_prods": chart_timeline_prods,
+        "chart_cumulative":     cumulative_pts,
+        "chart_granularity":    granularity,
+        "chart_submissions":    chart_submissions,
+        "month_has_prev":       month_has_prev,
+        "month_has_next":       month_has_next,
+        "month_window_from":    timeline_keys[0] if timeline_keys else "",
+        "month_window_to":      timeline_keys[-1] if timeline_keys else "",
+    }
+
+
+def _section_products(s):
+    """Top products — 3 metric alternatives (points | qty | revenue)."""
+    from django.db.models import Sum, F, ExpressionWrapper, FloatField
+
+    tp_rows = list(
+        s.accepted.values("contract_product__product_id",
+                          "contract_product__product__designation")
+        .annotate(points=Sum("pts"),
+                  qty=Sum("quantity"),
+                  revenue=Sum(ExpressionWrapper(
+                      F("product_ppv") * F("quantity"), output_field=FloatField()
+                  )))
+    )
+
+    def _top(metric_key, n=30):
+        out = []
+        for r in sorted(tp_rows, key=lambda x: -(float(x[metric_key] or 0)))[:n]:
+            v = float(r[metric_key] or 0)
+            if v <= 0:
+                continue
+            out.append({
+                "id": r["contract_product__product_id"],
+                "name": r["contract_product__product__designation"] or "—",
+                "value": round(v, 2) if metric_key == "revenue" else int(v),
+            })
+        return out
+
+    return {"chart_top_products": {"points": _top("points"), "qty": _top("qty"), "revenue": _top("revenue")}}
+
+
+def _section_accounts(s):
+    """
+    Points per account. Every account "in scope" (has at least one Contract
+    matching the active filters) is listed, zero-filled when it has no
+    accepted sales, so staff see which accounts aren't earning. No top-N cap.
+    """
+    from django.db.models import Sum
+
+    filt_ctx = s.filt
+    all_accts_qs = Account.objects.filter(contracts__isnull=False)
+    if filt_ctx["f_active_only"] and not filt_ctx["f_contract"]:
+        all_accts_qs = all_accts_qs.filter(contracts__status=Contract.STATUS_ACTIVE)
+    if filt_ctx["f_account"]:
+        try:
+            all_accts_qs = all_accts_qs.filter(pk=int(filt_ctx["f_account"]))
+        except ValueError:
+            pass
+    if filt_ctx["f_contract"]:
+        try:
+            all_accts_qs = all_accts_qs.filter(contracts__id=int(filt_ctx["f_contract"]))
+        except ValueError:
+            pass
+    if filt_ctx["f_city"]:
+        all_accts_qs = all_accts_qs.filter(_city_q(filt_ctx["f_city"], ""))
+    if filt_ctx["f_product"]:
+        _pq = filt_ctx["f_product"]
+        all_accts_qs = all_accts_qs.filter(
+            Q(contracts__contract_product__product__designation__icontains=_pq)
+            | Q(contracts__contract_product__product__code__icontains=_pq)
+        )
+    accts = list(all_accts_qs.distinct().values("id", "code", "name"))
+
+    pts_map = {r["contract_product__contract__account_id"]: int(r["pts"] or 0)
+               for r in s.accepted.values("contract_product__contract__account_id").annotate(pts=Sum("pts"))}
+    pairs = [(a, pts_map.get(a["id"], 0)) for a in accts]
+    pairs.sort(key=lambda t: (-t[1], (t[0]["name"] or "").lower()))
+    return {
+        "chart_acct_labels": [(a["name"] or a["code"] or "—") for a, _p in pairs],
+        "chart_acct_data":   [p for _a, p in pairs],
+        "chart_acct_ids":    [a["id"] for a, _p in pairs],
+    }
+
+
+def _section_heat(s):
+    """
+    Daily heatmap + Points Awarded (cumulative). Smart date window:
+      · no date filter    → last 365 days
+      · filter >= 28 days → the filter range itself
+      · filter < 28 days  → the enclosing month(s), so a single-day or
+                            single-week filter still shows context.
+    """
+    import calendar as _cal
+    from datetime import timedelta
+    from django.db.models import Sum, F, ExpressionWrapper, FloatField
+
+    accepted_qs, filt_ctx = s.accepted, s.filt
+    date_from, date_to = s.date_from, s.date_to
+    if date_from and date_to:
+        if (date_to - date_from).days + 1 >= 28:
+            heatmap_start, heatmap_end = date_from, date_to
+        else:
+            heatmap_start = date_from.replace(day=1)
+            heatmap_end = date_to.replace(day=_cal.monthrange(date_to.year, date_to.month)[1])
+    else:
+        heatmap_end = s.shifted_now.date()
+        heatmap_start = heatmap_end - timedelta(days=364)
+
+    window_qs = accepted_qs.filter(sale_datetime__gte=_day_start(heatmap_start),
+                                   sale_datetime__lt=_day_start(heatmap_end + timedelta(days=1)))
+    by_day = {k: int(v["sum"]) for k, v in _local_buckets(window_qs, "day", sum_field="pts").items()}
+    heatmap_data = [[k, v] for k, v in sorted(by_day.items())]
+
+    heat_has_prev = accepted_qs.filter(sale_datetime__lt=_day_start(heatmap_start)).exists()
+    heat_has_next = (s.time_offset < 0) and \
+        accepted_qs.filter(sale_datetime__gte=_day_start(heatmap_end + timedelta(days=1))).exists()
+
+    # Exactly one calendar month → "YYYY-MM" (client formats it); else the
+    # client falls back to "from → to" built from heatmap_range.
+    if (heatmap_start.day == 1
+            and heatmap_end.day == _cal.monthrange(heatmap_end.year, heatmap_end.month)[1]
+            and heatmap_start.year == heatmap_end.year
+            and heatmap_start.month == heatmap_end.month):
+        heatmap_scope_label = heatmap_start.strftime("%Y-%m")
+    else:
+        heatmap_scope_label = ""
+
+    # Points Awarded starts from the points already earned (same account /
+    # contract / product / city scope) before the window, so an empty window
+    # still shows the historical total.
+    baseline_qs = Sale.objects.filter(
+        status=Sale.STATUS_ACCEPTED,
+        product_ppv__isnull=False,
+        sale_datetime__lt=_day_start(heatmap_start),
+    ).annotate(_bpts=ExpressionWrapper(
+        F("product_ppv") * F("quantity") * F("contract_product__points_per_unit"),
+        output_field=FloatField(),
+    ))
+    if filt_ctx["f_account"]:
+        baseline_qs = baseline_qs.filter(contract_product__contract__account_id=int(filt_ctx["f_account"]))
+    if filt_ctx["f_contract"]:
+        baseline_qs = baseline_qs.filter(contract_product__contract_id=int(filt_ctx["f_contract"]))
+    if filt_ctx["f_city"]:
+        baseline_qs = baseline_qs.filter(_city_q(filt_ctx["f_city"], "contract_product__contract__account__"))
+    if filt_ctx["f_product"]:
+        _pq = filt_ctx["f_product"]
+        baseline_qs = baseline_qs.filter(
+            Q(contract_product__product__designation__icontains=_pq)
+            | Q(contract_product__product__code__icontains=_pq)
+        )
+    cum = int(round(baseline_qs.aggregate(t=Sum("_bpts"))["t"] or 0))
+
+    awarded_lbls, awarded_vals, d = [], [], heatmap_start
+    while d <= heatmap_end:
+        key = d.strftime("%Y-%m-%d")
+        cum += by_day.get(key, 0)
+        awarded_lbls.append(key)
+        awarded_vals.append(cum)
+        d += timedelta(days=1)
+
+    return {
+        "heatmap_data":        heatmap_data,
+        "heatmap_range":       [heatmap_start.strftime("%Y-%m-%d"), heatmap_end.strftime("%Y-%m-%d")],
+        "heatmap_scope_label": heatmap_scope_label,
+        "heat_has_prev":       heat_has_prev,
+        "heat_has_next":       heat_has_next,
+        "awarded_lbls":        awarded_lbls,
+        "awarded_vals":        awarded_vals,
+    }
+
+
+# Order matters only for the full (no ?section=) response; the page requests
+# each section separately so every card can render as soon as its data lands.
+_ANALYTICS_SECTIONS = {
+    "kpis":     _section_kpis,
+    "heat":     _section_heat,
+    "timeline": _section_timeline,
+    "products": _section_products,
+    "accounts": _section_accounts,
+}
+
+_ANALYTICS_CACHE_TTL = 600          # seconds; the fingerprint invalidates earlier
+_ANALYTICS_FP_TTL = 15              # how long one fingerprint read is reused
+
+
+def _analytics_fingerprint():
+    """
+    Cheap "has anything that feeds the dashboard changed?" token. New or
+    deleted sales move count / max id; accept, reject and auto-review all
+    stamp reviewed_at; account / contract / product edits bump modified_at;
+    contract-product links move count / max id. Re-read at most every
+    _ANALYTICS_FP_TTL seconds, so a change shows up within that delay.
+    """
+    import hashlib
+    from django.core.cache import cache
+    from django.db.models import Count, Max
+
+    fp = cache.get("anl:fp")
+    if fp is None:
+        parts = (
+            Sale.objects.aggregate(n=Count("pk"), mx=Max("pk"), rv=Max("reviewed_at")),
+            Account.objects.aggregate(m=Max("modified_at")),
+            Contract.objects.aggregate(m=Max("modified_at")),
+            Product.objects.aggregate(m=Max("modified_at")),
+            Contract_Product.objects.aggregate(n=Count("pk"), mx=Max("pk")),
+        )
+        fp = hashlib.md5(repr(parts).encode()).hexdigest()
+        cache.set("anl:fp", fp, _ANALYTICS_FP_TTL)
+    return fp
+
+
+def _analytics_cached(kind, s, compute, extra=()):
+    """Return compute() for this filter scope, cached until the data changes."""
+    import hashlib
+    from django.core.cache import cache
+    from django.utils import translation
+
+    f = s.filt
+    parts = (
+        kind, _analytics_fingerprint(), timezone.localdate(s.now).isoformat(),
+        translation.get_language() or "",
+        f["f_date_from"], f["f_date_to"], f["f_product"], f["f_account"], f["f_contract"],
+        "|".join(sorted(c.lower() for c in f["f_city"])), str(f["f_active_only"]), f["f_sort"],
+        str(s.time_offset), *[str(x) for x in extra],
+    )
+    key = "anl:" + hashlib.md5("\x1f".join(parts).encode()).hexdigest()
+    value = cache.get(key)
+    if value is None:
+        value = compute()
+        cache.set(key, value, _ANALYTICS_CACHE_TTL)
+    return value
+
+
+def _analytics_common(s):
+    """Small, always-fresh part of every analytics payload (filters + export link)."""
+    from urllib.parse import urlencode
+
+    bd_group = _breakdown_params(s.request)[0]
+    export_params = {k.replace("f_", ""): v for k, v in s.filt.items()
+                     if v and k not in ("f_sort", "f_active_only")}
+    # f_active_only defaults to True → only encode when explicitly off.
+    if s.filt.get("f_active_only") is False:
+        export_params["active_only"] = "0"
+    export_params["group"] = bd_group
+    if s.time_offset:
+        export_params["time_offset"] = str(s.time_offset)
+    return {
+        **s.filt,
+        "time_offset":    s.time_offset,
+        "product_metric": s.product_metric,
+        "export_qs":      f"?{urlencode(export_params, doseq=True)}" if export_params else "",
+    }
+
+
+def _cached_breakdown(s):
+    params = _breakdown_params(s.request)
+    return _analytics_cached("table", s, lambda: _analytics_breakdown(s.request, s.accepted, s.filt["f_sort"]),
+                             extra=params)
+
+
+def _compute_analytics(request, sections=None):
+    """
+    Dashboard payload. `sections=None` returns everything (KPIs, every chart
+    and the current table page); a list returns only those sections — the
+    page loads them one by one so each card appears as soon as it is ready.
+    Each section is cached per filter scope until the data changes.
+    """
+    s = _AnalyticsScope(request)
+    out = _analytics_common(s)
+    for name in (sections or _ANALYTICS_SECTIONS):
+        fn = _ANALYTICS_SECTIONS[name]
+        out.update(_analytics_cached(name, s, lambda fn=fn: fn(s)))
+    if sections is None:
+        out.update(_cached_breakdown(s))
+    return out
+
+
+def _analytics_dropdowns():
+    """Filter-combo options + chip lookups. Static per page load — built only
+    for the initial render, never on live filter updates."""
+    all_accounts = list(Account.objects.order_by("name", "code").values("id", "code", "name", "city"))
+    # All contracts loaded; the client narrows the dropdown by account_id so
+    # the chaining works without an extra round-trip.
+    all_contracts = list(
+        Contract.objects.select_related("account").order_by("-start_date")
+        .values("id", "title", "account_id", "account__code", "account__city", "status")[:500]
+    )
+    # Distinct cities (case-insensitive) for the City multi-select.
+    _cities = {}
+    for a in all_accounts:
+        c = (a["city"] or "").strip()
+        if c:
+            _cities.setdefault(c.lower(), c)
+    all_cities = sorted(_cities.values(), key=str.lower)
+
+    # Products list for the Product combo. Each entry carries the set of
+    # contract_ids and account_ids that cover the product, so the combo can
+    # narrow itself when an account or contract filter is active.
+    all_products_raw = list(
+        Product.objects.filter(status=Product.STATUS_ACTIVE)
+        .order_by("designation").values("code", "designation")[:1000]
+    )
+    cp_rows = list(
+        Contract_Product.objects
+        .select_related("contract")
+        .values("product__designation", "contract_id", "contract__account_id")
+    )
+    _prod_contracts, _prod_accounts = {}, {}
+    for r in cp_rows:
+        pname = r["product__designation"]
+        if not pname:
+            continue
+        _prod_contracts.setdefault(pname, set()).add(r["contract_id"])
+        _prod_accounts.setdefault(pname, set()).add(r["contract__account_id"])
+    all_products = []
+    for p in all_products_raw:
+        pname = p["designation"]
+        all_products.append({
+            "code": p["code"],
+            "designation": pname,
+            "contracts": ",".join(str(x) for x in sorted(_prod_contracts.get(pname, []))),
+            "accounts":  ",".join(str(x) for x in sorted(_prod_accounts.get(pname, []))),
+        })
+
+    return {
+        "all_accounts":    all_accounts,
+        "all_contracts":   all_contracts,
+        "all_cities":      all_cities,
+        "all_products":    all_products,
+        # Lookup maps for filter chips (name resolution client-side via these)
+        "acct_lookup":     {a["id"]: (a["name"] or a["code"]) for a in all_accounts},
+        "contract_lookup": {c["id"]: c["title"] for c in all_contracts},
+    }
+
+
+@perm_required("control.view_analytics")
+def analytics_dashboard(request):
+    """
+    Cross-account points analytics dashboard — page shell only.
+
+    Renders the layout, filter controls and dropdown options immediately
+    (no sales aggregation), then the page's JS loads KPIs, charts and the
+    table from analytics_data. With large sales volumes this keeps the page
+    responsive instead of blocking on every aggregate before first paint.
+    """
+    _qs, filt_ctx = _analytics_filters(request)
+    bd_group, tbl_q, page, page_size = _breakdown_params(request)
+    try:
+        time_offset = int(request.GET.get("time_offset") or 0)
+    except (TypeError, ValueError):
+        time_offset = 0
+    product_metric = (request.GET.get("metric") or "points").strip()
+    if product_metric not in ("points", "qty", "revenue"):
+        product_metric = "points"
+
+    dropdowns = _analytics_dropdowns()
+    empty = json.dumps([])
+    data = {
+        **filt_ctx,
+        **dropdowns,
+        "analytics_deferred":   True,
+        "breakdown_q":          tbl_q,
+        "breakdown_page":       page,
+        "breakdown_page_size":  page_size,
+        "breakdown_group":      bd_group,
+        "breakdown_total":      0,
+        "breakdown_pages":      1,
+        "time_offset":          time_offset,
+        "product_metric":       product_metric,
+        "chart_granularity":    "month",
+        "export_qs":            "",
+        # Payloads read by the template via <script type="application/json">
+        "breakdown_json":          empty,
+        "chart_top_products_json": json.dumps({"points": [], "qty": [], "revenue": []}),
+        "heatmap_data_json":       empty,
+        "acct_lookup_json":        json.dumps(dropdowns["acct_lookup"]),
+        "contract_lookup_json":    json.dumps(dropdowns["contract_lookup"]),
+        "kpi_prev_json":           json.dumps({}),
+    }
+    # Chart arrays inlined inside the main <script> (filled by the first fetch)
+    for k in ("chart_timeline_lbls", "chart_timeline_keys", "chart_timeline_pts",
+              "chart_timeline_prods", "chart_submissions", "chart_cumulative",
+              "chart_acct_labels", "chart_acct_data", "chart_acct_ids",
+              "heatmap_range", "awarded_lbls", "awarded_vals"):
+        data[k] = empty
+    return render(request, "control/analytics.html", data)
+
+
+@perm_required("control.view_analytics")
+def analytics_data(request):
+    """
+    JSON: dashboard data for the current filters. Without ?section= it
+    returns everything; ?section=kpis|heat|timeline|products|accounts
+    (comma-separated allowed) returns only those parts.
+    """
+    raw = (request.GET.get("section") or "").strip()
+    sections = None
+    if raw:
+        sections = [x.strip() for x in raw.split(",") if x.strip()]
+        unknown = [x for x in sections if x not in _ANALYTICS_SECTIONS]
+        if unknown:
+            return JsonResponse({"error": f"Unknown section: {', '.join(unknown)}",
+                                 "sections": list(_ANALYTICS_SECTIONS)}, status=400)
+    return JsonResponse(_compute_analytics(request, sections))
+
+
+@perm_required("control.view_analytics")
+def analytics_breakdown(request):
+    """JSON: one page of the breakdown table only (pagination, search, mode switch)."""
+    return JsonResponse(_cached_breakdown(_AnalyticsScope(request)))
+
+
+# Export columns per breakdown mode: (row-dict key, header). Header names are
+# kept stable for anyone consuming the files.
+_EXPORT_COLUMNS = {
+    "account_product": [
+        ("account_code", "Account Code"), ("account_name", "Account Name"),
+        ("contract_title", "Contract"), ("product_code", "Product Code"),
+        ("product_name", "Product"), ("total_qty", "Qty"),
+        ("avg_pu", "PU"), ("total_pts", "Points"),
+    ],
+    "none": [
+        ("sale_datetime", "Sale Date"), ("account_code", "Account Code"),
+        ("account_name", "Account Name"), ("contract_title", "Contract"),
+        ("product_code", "Product Code"), ("product_name", "Product"),
+        ("qty", "Qty"), ("pu", "PU"), ("pts", "Points"),
+    ],
+}
+
+
+def _analytics_export_data(request):
+    """
+    (columns, row_iterator, filename_base) for the breakdown exports.
+    Same rows as the on-screen table: every filter, the current mode
+    (By account / By date) and the table search are honoured.
+    """
+    qs, filt_ctx = _analytics_filters(request)
+    bd_group, tbl_q, _page, _page_size = _breakdown_params(request)
+    rows_qs = _breakdown_rows_qs(qs.filter(status=Sale.STATUS_ACCEPTED), bd_group, tbl_q, filt_ctx["f_sort"])
+    if bd_group == "account_product":
+        rows = (_breakdown_row_grouped(r) for r in rows_qs.iterator(chunk_size=2000))
+    else:
+        # Plain values instead of model instances: an export can be tens of
+        # thousands of sales and object construction dominated its cost.
+        cur_tz = timezone.get_current_timezone()
+        rows = ({
+            "sale_datetime":  v["sale_datetime"].astimezone(cur_tz).strftime("%Y-%m-%d %H:%M"),
+            "account_code":   v["contract_product__contract__account__code"] or "",
+            "account_name":   v["contract_product__contract__account__name"] or "",
+            "contract_title": v["contract_product__contract__title"] or "",
+            "product_code":   v["contract_product__product__code"] or "",
+            "product_name":   v["contract_product__product__designation"] or "",
+            "qty":            int(v["quantity"] or 0),
+            "pu":             round(float(v["product_ppv"] or 0), 2),
+            "pts":            int(v["pts"] or 0),
+        } for v in rows_qs.values(
+            "sale_datetime", "contract_product__contract__account__code",
+            "contract_product__contract__account__name", "contract_product__contract__title",
+            "contract_product__product__code", "contract_product__product__designation",
+            "quantity", "product_ppv", "pts",
+        ).iterator(chunk_size=2000))
+
+    bits = [b for b in (filt_ctx["f_date_from"], filt_ctx["f_date_to"]) if b]
+    mode = "by_account" if bd_group == "account_product" else "by_date"
+    filename = f"points_{mode}_{'_'.join(bits) if bits else 'all'}"
+    return _EXPORT_COLUMNS[bd_group], rows, filename
+
+
+def _safe_cell(value):
+    """Neutralise spreadsheet formula injection: a text cell starting with
+    = + - @ (or tab / CR) is prefixed with ' so Excel shows it as text."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+@perm_required("control.view_analytics")
+def analytics_export_csv(request):
+    """Streaming CSV export of the breakdown table (current filters + mode)."""
+    import csv
+    from django.http import StreamingHttpResponse
+
+    columns, rows, filename = _analytics_export_data(request)
+
+    class _Echo:
+        def write(self, value): return value
+    writer = csv.writer(_Echo())
+
+    def _stream():
+        yield "﻿"  # BOM: Excel opens UTF-8 (accents) correctly
+        yield writer.writerow([h for _key, h in columns])
+        for r in rows:
+            yield writer.writerow([_safe_cell(r[k]) for k, _hdr in columns])
+
+    resp = StreamingHttpResponse(_stream(), content_type="text/csv; charset=utf-8")
+    resp["Content-Disposition"] = f'attachment; filename="{filename}.csv"'
+    return resp
+
+
+@perm_required("control.view_analytics")
+def analytics_export_json(request):
+    """Streaming JSON export of the breakdown table: an array of row objects."""
+    from django.http import StreamingHttpResponse
+
+    columns, rows, filename = _analytics_export_data(request)
+
+    def _stream():
+        yield "["
+        for i, r in enumerate(rows):
+            obj = {h: r[k] for k, h in columns}
+            yield ("," if i else "") + "\n  " + json.dumps(obj, ensure_ascii=False)
+        yield "\n]\n"
+
+    resp = StreamingHttpResponse(_stream(), content_type="application/json; charset=utf-8")
+    resp["Content-Disposition"] = f'attachment; filename="{filename}.json"'
+    return resp
+
+
+@perm_required("control.view_analytics")
+def analytics_export_xlsx(request):
+    """Excel export of the breakdown table (current filters + mode)."""
+    import io
+    from django.http import HttpResponse
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
+    columns, rows, filename = _analytics_export_data(request)
+
+    # write_only keeps memory flat for large exports.
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("Points")
+    for i in range(1, len(columns) + 1):
+        ws.column_dimensions[get_column_letter(i)].width = 22
+    ws.freeze_panes = "A2"
+    header = []
+    for _key, h in columns:
+        c = WriteOnlyCell(ws, value=h)
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1B679B")
+        c.alignment = Alignment(horizontal="center")
+        header.append(c)
+    ws.append(header)
+    for r in rows:
+        ws.append([_safe_cell(r[k]) for k, _hdr in columns])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    resp = HttpResponse(buf.getvalue(),
+                        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = f'attachment; filename="{filename}.xlsx"'
+    return resp
+
+
+@perm_required("control.view_analytics")
+def analytics_product_detail(request, pk):
+    """
+    JSON payload for the product drill modal: monthly trend over the last
+    12 months + top 10 accounts for this product (accepted-only).
+    """
+    from datetime import datetime, timezone as dt_tz
+    from django.db.models import Sum, F, ExpressionWrapper, FloatField
+    from django.db.models.functions import Round, TruncMonth
+
+    product = get_object_or_404(Product, pk=pk)
+
+    base = Sale.objects.filter(
+        contract_product__product_id=pk,
+        status=Sale.STATUS_ACCEPTED,
+        product_ppv__isnull=False,
+    ).annotate(pts=Round(ExpressionWrapper(
+        F("product_ppv") * F("quantity") * F("contract_product__points_per_unit"),
+        output_field=FloatField(),
+    )))
+
+    now = timezone.now()
+    months = []
+    for i in range(11, -1, -1):
+        m, y = now.month - i, now.year
+        while m <= 0:
+            m += 12
+            y -= 1
+        months.append(datetime(y, m, 1, tzinfo=dt_tz.utc))
+    month_keys = [d.strftime("%Y-%m") for d in months]
+    month_lbls = [d.strftime("%b %Y") for d in months]
+
+    mqs = (base.filter(sale_datetime__gte=months[0])
+           .annotate(month=TruncMonth("sale_datetime"))
+           .values("month").annotate(pts=Sum("pts"), qty=Sum("quantity")))
+    mmap = {r["month"].strftime("%Y-%m"): r for r in mqs}
+    month_pts = [int(mmap.get(k, {}).get("pts") or 0) for k in month_keys]
+    month_qty = [int(mmap.get(k, {}).get("qty") or 0) for k in month_keys]
+
+    top_acc = list(
+        base.values("contract_product__contract__account_id",
+                    "contract_product__contract__account__code",
+                    "contract_product__contract__account__name")
+        .annotate(pts=Sum("pts"), qty=Sum("quantity"))
+        .order_by("-pts")[:10]
+    )
+    top_accounts = [
+        {"id":   r["contract_product__contract__account_id"],
+         "code": r["contract_product__contract__account__code"] or "",
+         "name": r["contract_product__contract__account__name"] or "—",
+         "pts":  int(r["pts"] or 0),
+         "qty":  int(r["qty"] or 0)}
+        for r in top_acc
+    ]
+
+    totals = base.aggregate(t=Sum("pts"), q=Sum("quantity"))
+    return JsonResponse({
+        "id":           product.pk,
+        "code":         product.code,
+        "designation":  product.designation,
+        "ppv":          float(product.ppv) if product.ppv is not None else None,
+        "total_points": int(totals["t"] or 0),
+        "total_qty":    int(totals["q"] or 0),
+        "month_labels": month_lbls,
+        "month_pts":    month_pts,
+        "month_qty":    month_qty,
+        "top_accounts": top_accounts,
+    })
+
+
+@perm_required("control.view_analytics")
+def analytics_account_contracts(request, pk):
+    """
+    Drill payload for a single bar of the "Points per Account" chart.
+    Returns the same account's accepted-sale points broken down by contract,
+    respecting every active filter EXCEPT the account one (which is
+    overridden by `pk` here).
+    """
+    from django.db.models import Sum
+
+    account = get_object_or_404(Account, pk=pk)
+
+    # Rebuild the filter from the request but force this account. The helper
+    # reads account from GET too, so we strip it to avoid double application.
+    mutable = request.GET.copy()
+    mutable["account"] = str(pk)
+    request.GET = mutable
+    qs, _ = _analytics_filters(request)
+
+    # List every contract of this account that matches the current filter
+    # (status + product), then zero-fill those with no accepted sales so
+    # the staff sees which contracts aren't earning yet.
+    contracts_qs = Contract.objects.filter(account=account)
+    if request.GET.get("active_only", "1") in ("1", "true", "on", "yes") \
+            and not request.GET.get("contract"):
+        contracts_qs = contracts_qs.filter(status=Contract.STATUS_ACTIVE)
+    _pq = (request.GET.get("product") or "").strip()
+    if _pq:
+        contracts_qs = contracts_qs.filter(
+            Q(contract_product__product__designation__icontains=_pq)
+            | Q(contract_product__product__code__icontains=_pq)
+        )
+    contracts_in_scope = list(
+        contracts_qs.distinct()
+        .order_by("-start_date")
+        .values("id", "title", "status")
+    )
+
+    pts_rows = (qs.filter(status=Sale.STATUS_ACCEPTED)
+                .values("contract_product__contract_id")
+                .annotate(pts=Sum("pts")))
+    pts_map = {r["contract_product__contract_id"]: int(r["pts"] or 0) for r in pts_rows}
+
+    _pairs = [(c, pts_map.get(c["id"], 0)) for c in contracts_in_scope]
+    _pairs.sort(key=lambda t: (-t[1], (t[0]["title"] or "").lower()))
+    labels   = [c["title"] or "—" for c, _ in _pairs]
+    data     = [p for _, p in _pairs]
+    ids      = [c["id"] for c, _ in _pairs]
+    statuses = [c["status"] for c, _ in _pairs]
+    return JsonResponse({
+        "account_id":   account.pk,
+        "account_code": account.code,
+        "account_name": account.name,
+        "labels":       labels,
+        "data":         data,
+        "ids":          ids,
+        "statuses":     statuses,
+    })
+
+
+@perm_required("control.view_analytics")
+def analytics_contract_products(request, pk):
+    """
+    Second-level drill: a single contract's accepted-sale points broken down
+    by product. Respects every active filter EXCEPT contract (overridden by
+    `pk`). Mirrors analytics_account_contracts in shape.
+    """
+    from django.db.models import Sum
+
+    contract = get_object_or_404(Contract.objects.select_related("account"), pk=pk)
+
+    mutable = request.GET.copy()
+    mutable["contract"] = str(pk)
+    # Loosen the active-only lens — if the staff is drilling into a specific
+    # (possibly inactive) contract, the explicit pick wins over the toggle.
+    mutable["active_only"] = "0"
+    request.GET = mutable
+    qs, _ = _analytics_filters(request)
+
+    # List every Contract_Product on this contract (zero-fill those without
+    # accepted sales so staff see the full catalogue, not just the earners).
+    cps = list(
+        Contract_Product.objects.filter(contract=contract)
+        .select_related("product")
+        .order_by("product__designation")
+    )
+
+    pts_rows = (qs.filter(status=Sale.STATUS_ACCEPTED)
+                .values("contract_product__product_id")
+                .annotate(pts=Sum("pts")))
+    pts_map = {r["contract_product__product_id"]: int(r["pts"] or 0) for r in pts_rows}
+
+    _pairs = [(cp, pts_map.get(cp.product_id, 0)) for cp in cps]
+    _pairs.sort(key=lambda t: (-t[1], (t[0].product.designation or "").lower()))
+    labels = [cp.product.designation or "—" for cp, _ in _pairs]
+    data   = [p for _, p in _pairs]
+    ids    = [cp.product_id for cp, _ in _pairs]
+    codes  = [cp.product.code or "" for cp, _ in _pairs]
+    return JsonResponse({
+        "contract_id":    contract.pk,
+        "contract_title": contract.title,
+        "account_name":   contract.account.name if contract.account else "",
+        "labels":         labels,
+        "data":           data,
+        "ids":            ids,
+        "codes":          codes,
     })
